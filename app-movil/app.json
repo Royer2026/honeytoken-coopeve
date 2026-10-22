@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "Coopeve",
+    "slug": "honeytoken-coopeve",
+    "version": "2.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.coopeve.banca",
+      "versionCode": 1,
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION"
+      ]
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.coopeve.banca",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Coopeve usa tu ubicacion para verificar el acceso al servidor."
+      }
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-asset",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Coopeve usa tu ubicacion para verificar el acceso al servidor."
+        }
+      ]
+    ]
+  }
+}

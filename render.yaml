@@ -1,0 +1,29 @@
+# Blueprint de Render para el servidor HoneyToken Coopeve.
+# Render leera este archivo al conectar el repo (Blueprint / "New +" > Blueprint).
+services:
+  - type: web
+    name: coopeve-honeytoken
+    runtime: python
+    rootDir: servidor
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      # Secretos: se completan a mano en el panel de Render (quedan ocultos).
+      - key: TELEGRAM_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: ALERT_EMAIL_TO
+        sync: false
+      # Valores no secretos:
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: BANK_NAME
+        value: Coopeve

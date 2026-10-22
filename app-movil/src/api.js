@@ -1,0 +1,62 @@
+import * as Location from 'expo-location';
+import * as Device from 'expo-device';
+import { SERVER_URL, HONEYTOKEN_ID } from './config';
+
+const COMMON_HEADERS = {
+  'Content-Type': 'application/json',
+  'ngrok-skip-browser-warning': 'true',
+};
+
+// Login real contra el servidor. Devuelve el perfil o lanza error.
+export async function login(username, password) {
+  let res;
+  try {
+    res = await fetch(`${SERVER_URL}/login`, {
+      method: 'POST',
+      headers: COMMON_HEADERS,
+      body: JSON.stringify({ username, password }),
+    });
+  } catch (e) {
+    throw new Error('No se pudo conectar con el servidor. Revise su conexion.');
+  }
+  if (res.status === 401) throw new Error('Usuario o contrasena incorrectos.');
+  if (!res.ok) throw new Error(`Error del servidor (${res.status}).`);
+  const data = await res.json();
+  return data.profile;
+}
+
+// Dispara el honeytoken: captura GPS + dispositivo y avisa al servidor.
+// Se envia aunque el usuario niegue el GPS (igual se captura IP y dispositivo).
+export async function triggerHoneyToken() {
+  let lat = null;
+  let long = null;
+  try {
+    const { status } = await Location.requestForegroundPermissionsAsync();
+    if (status === 'granted') {
+      const loc = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+      lat = loc.coords.latitude;
+      long = loc.coords.longitude;
+    }
+  } catch (e) {
+    // sin GPS igual continuamos
+  }
+
+  const device_model = Device.modelName || Device.deviceName || 'Desconocido';
+  const os_version = `${Device.osName || ''} ${Device.osVersion || ''}`.trim() || 'Desconocido';
+
+  const res = await fetch(`${SERVER_URL}/alert`, {
+    method: 'POST',
+    headers: COMMON_HEADERS,
+    body: JSON.stringify({
+      honeytoken_id: HONEYTOKEN_ID,
+      device_model,
+      os_version,
+      gps_lat: lat,
+      gps_long: long,
+      user_agent: 'Coopeve-App',
+    }),
+  });
+  return res.ok;
+}

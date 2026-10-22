@@ -1,0 +1,22 @@
+# ===== SECRETOS (NUNCA subir) =====
+servidor/.env
+.env
+
+# ===== Python =====
+__pycache__/
+*.pyc
+servidor/alerts.db
+servidor/server_log.txt
+servidor/server_err.txt
+*.log
+
+# ===== Node / Expo =====
+node_modules/
+.expo/
+dist/
+web-build/
+.expo-shared/
+
+# ===== Varios =====
+.DS_Store
+Thumbs.db
