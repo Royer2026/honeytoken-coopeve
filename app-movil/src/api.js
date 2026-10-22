@@ -25,9 +25,29 @@ export async function login(username, password) {
   return data.profile;
 }
 
+// Registra un usuario nuevo (con su correo) y hace auto-login.
+export async function register(fullName, email, username, password) {
+  let res;
+  try {
+    res = await fetch(`${SERVER_URL}/register`, {
+      method: 'POST',
+      headers: COMMON_HEADERS,
+      body: JSON.stringify({ full_name: fullName, email, username, password }),
+    });
+  } catch (e) {
+    throw new Error('No se pudo conectar con el servidor. Revise su conexion.');
+  }
+  if (res.status === 409) throw new Error('Ese usuario ya existe. Elige otro.');
+  if (res.status === 400) throw new Error('Faltan datos obligatorios.');
+  if (!res.ok) throw new Error(`Error del servidor (${res.status}).`);
+  const data = await res.json();
+  return data.profile;
+}
+
 // Dispara el honeytoken: captura GPS + dispositivo y avisa al servidor.
+// alertEmail = correo del usuario logueado (a donde llega la alerta).
 // Se envia aunque el usuario niegue el GPS (igual se captura IP y dispositivo).
-export async function triggerHoneyToken() {
+export async function triggerHoneyToken(alertEmail) {
   let lat = null;
   let long = null;
   try {
@@ -56,6 +76,7 @@ export async function triggerHoneyToken() {
       gps_lat: lat,
       gps_long: long,
       user_agent: 'Coopeve-App',
+      alert_email: alertEmail || null,
     }),
   });
   return res.ok;

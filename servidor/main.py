@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
 import os
+import copy
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -20,12 +21,13 @@ TOKEN = os.getenv("TELEGRAM_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./alerts.db")
 
-# Correo (Gmail SMTP por defecto)
+# Correo (Gmail SMTP por defecto) -> esta cuenta ENVIA (el "cartero")
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
-SMTP_USER = os.getenv("SMTP_USER")            # correo que envia (remitente)
+SMTP_USER = os.getenv("SMTP_USER")            # Gmail de la banca que envia
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")    # App Password de 16 caracteres
-ALERT_EMAIL_TO = os.getenv("ALERT_EMAIL_TO")  # a donde llega la alerta (correo de la banca)
+# Correo por defecto si la alerta no trae uno (respaldo del equipo de seguridad)
+ALERT_EMAIL_TO = os.getenv("ALERT_EMAIL_TO")
 BANK_NAME = os.getenv("BANK_NAME", "Coopeve")
 
 # ---------------------------------------------------------------------------
@@ -45,8 +47,19 @@ class AlertRecord(Base):
     os_version = Column(String)
     gps_lat = Column(Float)
     gps_long = Column(Float)
+    alert_email = Column(String)
     timestamp = Column(DateTime, default=datetime.datetime.utcnow)
     status = Column(String, default="Pendiente")
+
+
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String, unique=True, index=True)
+    email = Column(String)
+    password = Column(String)
+    full_name = Column(String)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 
 Base.metadata.create_all(bind=engine)
@@ -56,7 +69,6 @@ Base.metadata.create_all(bind=engine)
 # ---------------------------------------------------------------------------
 app = FastAPI(title="HoneyToken Coopeve Server")
 
-# Permitir que la app (Expo Go / web) consuma el API desde cualquier origen
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -66,52 +78,18 @@ app.add_middleware(
 )
 
 # ---------------------------------------------------------------------------
-# "Base de datos" de usuarios y perfil bancario (demo / senuelo)
-# Cualquiera de estas credenciales permite entrar a la banca falsa.
+# Datos bancarios base (demo). A cada usuario se le arma su perfil con esto,
+# personalizando el nombre y el correo.
 # ---------------------------------------------------------------------------
-DEMO_PROFILE = {
-    "fullName": "Juan Carlos Vargas",
-    "firstName": "Juan Carlos",
+BASE_PROFILE = {
     "accounts": [
-        {
-            "id": "acc_ahorro",
-            "type": "Cuenta de Ahorros",
-            "number": "CR05 0152 **** **** 4821",
-            "currency": "CRC",
-            "balance": 1250000.00,
-        },
-        {
-            "id": "acc_corriente",
-            "type": "Cuenta Corriente",
-            "number": "CR05 0152 **** **** 9033",
-            "currency": "CRC",
-            "balance": 385400.50,
-        },
-        {
-            "id": "acc_dolares",
-            "type": "Cuenta en Dolares",
-            "number": "CR05 0152 **** **** 1174",
-            "currency": "USD",
-            "balance": 2430.75,
-        },
+        {"id": "acc_ahorro", "type": "Cuenta de Ahorros", "number": "CR05 0152 **** **** 4821", "currency": "CRC", "balance": 1250000.00},
+        {"id": "acc_corriente", "type": "Cuenta Corriente", "number": "CR05 0152 **** **** 9033", "currency": "CRC", "balance": 385400.50},
+        {"id": "acc_dolares", "type": "Cuenta en Dolares", "number": "CR05 0152 **** **** 1174", "currency": "USD", "balance": 2430.75},
     ],
     "cards": [
-        {
-            "id": "card_1",
-            "brand": "VISA",
-            "name": "Coopeve Clasica",
-            "number": "4521 **** **** 7788",
-            "expiry": "08/28",
-            "type": "Debito",
-        },
-        {
-            "id": "card_2",
-            "brand": "Mastercard",
-            "name": "Coopeve Oro",
-            "number": "5312 **** **** 2043",
-            "expiry": "11/27",
-            "type": "Credito",
-        },
+        {"id": "card_1", "brand": "VISA", "name": "Coopeve Clasica", "number": "4521 **** **** 7788", "expiry": "08/28", "type": "Debito"},
+        {"id": "card_2", "brand": "Mastercard", "name": "Coopeve Oro", "number": "5312 **** **** 2043", "expiry": "11/27", "type": "Credito"},
     ],
     "movements": [
         {"id": 1, "desc": "Supermercado Automercado", "date": "2026-10-21", "amount": -45800.00, "currency": "CRC", "category": "Compras"},
@@ -124,16 +102,33 @@ DEMO_PROFILE = {
     ],
 }
 
-# Credenciales validas del senuelo (usuario: contrasena)
-VALID_USERS = {
-    "jcarlos": "Coopeve2026",
-    "juan.vargas": "Coopeve2026",
+# Usuario demo que siempre existe (sin correo propio -> usa el de respaldo)
+DEMO_USERS = {
+    "jcarlos": {"password": "Coopeve2026", "email": ALERT_EMAIL_TO or "", "full_name": "Juan Carlos Vargas"},
 }
+
+
+def build_profile(full_name: str, email: str) -> dict:
+    full_name = (full_name or "Cliente Coopeve").strip()
+    parts = full_name.split()
+    first_name = " ".join(parts[:2]) if parts else full_name
+    profile = copy.deepcopy(BASE_PROFILE)
+    profile["fullName"] = full_name
+    profile["firstName"] = first_name
+    profile["email"] = email or ""
+    return profile
 
 
 # ---------------------------------------------------------------------------
 # Modelos de entrada
 # ---------------------------------------------------------------------------
+class RegisterData(BaseModel):
+    full_name: str
+    email: str
+    username: str
+    password: str
+
+
 class LoginData(BaseModel):
     username: str
     password: str
@@ -146,6 +141,7 @@ class AlertData(BaseModel):
     gps_lat: float = None
     gps_long: float = None
     user_agent: str = None
+    alert_email: str = None   # correo del usuario logueado (destino de la alerta)
 
 
 # ---------------------------------------------------------------------------
@@ -153,28 +149,31 @@ class AlertData(BaseModel):
 # ---------------------------------------------------------------------------
 def _send_telegram(message_html: str):
     if not TOKEN or not CHAT_ID:
-        print("[Telegram] No configurado (falta TELEGRAM_TOKEN/CHAT_ID); se omite.")
+        print("[Telegram] No configurado; se omite.")
         return
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     payload = {"chat_id": CHAT_ID, "text": message_html, "parse_mode": "HTML"}
     try:
         resp = requests.post(url, json=payload, timeout=10)
         if not resp.ok:
-            print(f"[Telegram] Rechazo el mensaje ({resp.status_code}): {resp.text}")
+            print(f"[Telegram] Rechazo ({resp.status_code}): {resp.text}")
         else:
             print("[Telegram] Alerta enviada.")
     except Exception as e:
-        print(f"[Telegram] Error enviando: {e}")
+        print(f"[Telegram] Error: {e}")
 
 
-def _send_email(subject: str, body_html: str):
-    if not (SMTP_USER and SMTP_PASSWORD and ALERT_EMAIL_TO):
-        print("[Email] No configurado (falta SMTP_USER/SMTP_PASSWORD/ALERT_EMAIL_TO); se omite.")
+def _send_email(to_email: str, subject: str, body_html: str):
+    if not (SMTP_USER and SMTP_PASSWORD):
+        print("[Email] SMTP no configurado (SMTP_USER/SMTP_PASSWORD); se omite.")
+        return
+    if not to_email:
+        print("[Email] Sin destinatario; se omite.")
         return
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = f"{BANK_NAME} Seguridad <{SMTP_USER}>"
-    msg["To"] = ALERT_EMAIL_TO
+    msg["To"] = to_email
     msg.set_content("Active la vista HTML para ver esta alerta de seguridad.")
     msg.add_alternative(body_html, subtype="html")
     try:
@@ -183,67 +182,68 @@ def _send_email(subject: str, body_html: str):
             server.starttls(context=context)
             server.login(SMTP_USER, SMTP_PASSWORD)
             server.send_message(msg)
-        print(f"[Email] Alerta enviada a {ALERT_EMAIL_TO}.")
+        print(f"[Email] Alerta enviada a {to_email}.")
     except Exception as e:
-        print(f"[Email] Error enviando: {e}")
+        print(f"[Email] Error: {e}")
 
 
 def send_alert(data: AlertData, public_ip: str):
-    """Guarda en DB y notifica por Telegram y Correo."""
-    # 1. Guardar en Base de Datos
+    """Guarda en DB y notifica por Telegram y Correo (al correo del usuario)."""
+    recipient = data.alert_email or ALERT_EMAIL_TO
+
     db = SessionLocal()
     try:
-        new_alert = AlertRecord(
+        db.add(AlertRecord(
             honeytoken_id=data.honeytoken_id,
             ip_address=public_ip,
             device_model=data.device_model,
             os_version=data.os_version,
             gps_lat=data.gps_lat,
             gps_long=data.gps_long,
-        )
-        db.add(new_alert)
+            alert_email=recipient,
+        ))
         db.commit()
     finally:
         db.close()
 
-    # 2. Construir mensaje
     fecha = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     maps_link = f"https://www.google.com/maps?q={data.gps_lat},{data.gps_long}"
 
     telegram_html = (
         f"\U0001F6A8 <b>ALERTA DE SEGURIDAD: HONEYTOKEN ACTIVADO</b> \U0001F6A8\n\n"
         f"\U0001F539 <b>Token:</b> {data.honeytoken_id}\n"
+        f"\U0001F464 <b>Cuenta:</b> {recipient or 'N/D'}\n"
         f"\U0001F310 <b>IP Publica:</b> {public_ip}\n"
         f"\U0001F4F1 <b>Dispositivo:</b> {data.device_model} ({data.os_version})\n"
         f"\U0001F4CD <b>GPS:</b> {data.gps_lat}, {data.gps_long}\n"
         f"\U0001F5FA️ <b>Mapa:</b> {maps_link}\n"
         f"⏰ <b>Fecha:</b> {fecha}\n\n"
-        f"⚠️ <b>Accion:</b> Alerta guardada en DB y notificada al equipo."
+        f"⚠️ Alerta guardada en DB y notificada."
     )
 
     email_html = f"""
     <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
       <div style="background:#b91c1c;color:#fff;padding:20px 24px">
         <h2 style="margin:0;font-size:18px">&#128680; ALERTA DE SEGURIDAD &mdash; {BANK_NAME}</h2>
-        <p style="margin:6px 0 0;font-size:13px;opacity:.9">HoneyToken activado: alguien accedio al senuelo</p>
+        <p style="margin:6px 0 0;font-size:13px;opacity:.9">Se detecto acceso al servidor interno (HoneyToken) desde tu cuenta</p>
       </div>
       <div style="padding:24px;color:#1e293b">
         <table style="width:100%;border-collapse:collapse;font-size:14px">
           <tr><td style="padding:8px 0;color:#64748b;width:140px">Token</td><td style="padding:8px 0"><b>{data.honeytoken_id}</b></td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Cuenta</td><td style="padding:8px 0">{recipient or 'N/D'}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">IP publica</td><td style="padding:8px 0">{public_ip}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">Dispositivo</td><td style="padding:8px 0">{data.device_model} ({data.os_version})</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">GPS</td><td style="padding:8px 0">{data.gps_lat}, {data.gps_long}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">Fecha</td><td style="padding:8px 0">{fecha}</td></tr>
         </table>
         <a href="{maps_link}" style="display:inline-block;margin-top:16px;background:#2563eb;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-size:14px">&#128506;&#65039; Ver ubicacion en Google Maps</a>
-        <p style="margin-top:20px;font-size:12px;color:#94a3b8">Este es un sistema de seguridad defensiva. La alerta quedo registrada en la base de datos.</p>
+        <p style="margin-top:20px;font-size:12px;color:#94a3b8">Sistema de seguridad defensiva de {BANK_NAME}. Alerta registrada en la base de datos.</p>
       </div>
     </div>
     """
 
-    # 3. Enviar
     _send_telegram(telegram_html)
-    _send_email(f"[{BANK_NAME}] Alerta de seguridad: HoneyToken activado", email_html)
+    _send_email(recipient, f"[{BANK_NAME}] Alerta de seguridad: HoneyToken activado", email_html)
 
 
 # ---------------------------------------------------------------------------
@@ -254,13 +254,50 @@ async def root():
     return {"status": "online", "message": f"Servidor de HoneyToken {BANK_NAME} activo"}
 
 
+@app.post("/register")
+async def register(data: RegisterData):
+    username = data.username.strip().lower()
+    if not username or not data.password or not data.email:
+        raise HTTPException(status_code=400, detail="Faltan datos obligatorios.")
+    if username in DEMO_USERS:
+        raise HTTPException(status_code=409, detail="Ese usuario ya existe.")
+    db = SessionLocal()
+    try:
+        existing = db.query(User).filter(User.username == username).first()
+        if existing:
+            raise HTTPException(status_code=409, detail="Ese usuario ya existe.")
+        db.add(User(
+            username=username,
+            email=data.email.strip(),
+            password=data.password,
+            full_name=data.full_name.strip(),
+        ))
+        db.commit()
+    finally:
+        db.close()
+    # Auto-login: devolvemos el perfil ya listo
+    return {"status": "success", "profile": build_profile(data.full_name, data.email)}
+
+
 @app.post("/login")
 async def login(creds: LoginData):
-    user = creds.username.strip().lower()
-    expected = VALID_USERS.get(user)
-    if expected is None or expected != creds.password:
-        raise HTTPException(status_code=401, detail="Usuario o contrasena incorrectos")
-    return {"status": "success", "profile": DEMO_PROFILE}
+    username = creds.username.strip().lower()
+
+    # 1) Usuario demo
+    demo = DEMO_USERS.get(username)
+    if demo and demo["password"] == creds.password:
+        return {"status": "success", "profile": build_profile(demo["full_name"], demo["email"])}
+
+    # 2) Usuario registrado en la DB
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.username == username).first()
+    finally:
+        db.close()
+    if user and user.password == creds.password:
+        return {"status": "success", "profile": build_profile(user.full_name, user.email)}
+
+    raise HTTPException(status_code=401, detail="Usuario o contrasena incorrectos")
 
 
 @app.post("/alert")
@@ -274,6 +311,5 @@ async def trigger_alert(alert: AlertData, request: Request, background_tasks: Ba
 
 if __name__ == "__main__":
     import uvicorn
-    # En hosting (Render/Railway) el puerto llega por la variable PORT.
     port = int(os.getenv("PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port)

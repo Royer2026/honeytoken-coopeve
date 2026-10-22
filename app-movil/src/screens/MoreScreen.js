@@ -18,7 +18,7 @@ export default function MoreScreen({ profile, onLogout }) {
   const onHoneyToken = async () => {
     setSending(true);
     try {
-      await triggerHoneyToken();
+      await triggerHoneyToken(profile.email);
       // Respuesta falsa: el atacante cree que "entro"; en realidad ya lo capturamos.
       Alert.alert('Portal ACH', 'Autenticando contra el servidor de pruebas...\nAcceso concedido. Cargando modulos.');
     } catch (e) {

@@ -3,6 +3,7 @@ import { StyleSheet, Text, View, TouchableOpacity, StatusBar } from 'react-nativ
 import { colors } from './src/theme';
 
 import LoginScreen from './src/screens/LoginScreen';
+import RegisterScreen from './src/screens/RegisterScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import MovementsScreen from './src/screens/MovementsScreen';
 import CardsScreen from './src/screens/CardsScreen';
@@ -18,6 +19,7 @@ const TABS = [
 
 export default function App() {
   const [profile, setProfile] = useState(null);
+  const [authScreen, setAuthScreen] = useState('login'); // 'login' | 'register'
   const [tab, setTab] = useState('home');
   const [overlay, setOverlay] = useState(null); // 'transfer' | null
 
@@ -33,6 +35,7 @@ export default function App() {
 
   const logout = () => {
     setProfile(null);
+    setAuthScreen('login');
     setTab('home');
     setOverlay(null);
   };
@@ -41,7 +44,17 @@ export default function App() {
     return (
       <>
         <StatusBar barStyle="light-content" />
-        <LoginScreen onLogin={setProfile} />
+        {authScreen === 'register' ? (
+          <RegisterScreen
+            onRegistered={setProfile}
+            onGoLogin={() => setAuthScreen('login')}
+          />
+        ) : (
+          <LoginScreen
+            onLogin={setProfile}
+            onGoRegister={() => setAuthScreen('register')}
+          />
+        )}
       </>
     );
   }

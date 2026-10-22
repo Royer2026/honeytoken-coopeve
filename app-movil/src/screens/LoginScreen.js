@@ -6,7 +6,7 @@ import {
 import { colors, shadow } from '../theme';
 import { login } from '../api';
 
-export default function LoginScreen({ onLogin }) {
+export default function LoginScreen({ onLogin, onGoRegister }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -78,6 +78,12 @@ export default function LoginScreen({ onLogin }) {
           <TouchableOpacity onPress={() => Alert.alert('Coopeve', 'Comuniquese con su sucursal para recuperar su contrasena.')}>
             <Text style={styles.link}>Olvide mi contrasena</Text>
           </TouchableOpacity>
+
+          <View style={styles.divider} />
+
+          <TouchableOpacity style={styles.secondaryButton} onPress={onGoRegister}>
+            <Text style={styles.secondaryButtonText}>Crear cuenta nueva</Text>
+          </TouchableOpacity>
         </View>
 
         <View style={styles.footer}>
@@ -112,6 +118,9 @@ const styles = StyleSheet.create({
   },
   buttonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
   link: { color: colors.primary, textAlign: 'center', marginTop: 16, fontSize: 14 },
+  divider: { height: 1, backgroundColor: colors.border, marginVertical: 18 },
+  secondaryButton: { borderWidth: 1.5, borderColor: colors.primary, padding: 15, borderRadius: 12, alignItems: 'center' },
+  secondaryButtonText: { color: colors.primary, fontWeight: 'bold', fontSize: 15 },
   footer: { alignItems: 'center', marginTop: 30 },
   footerText: { color: '#c7d7f5', fontSize: 13 },
   footerTextSmall: { color: '#9bb6e6', fontSize: 11, marginTop: 4 },
