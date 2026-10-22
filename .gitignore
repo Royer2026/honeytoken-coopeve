@@ -20,3 +20,6 @@ web-build/
 # ===== Varios =====
 .DS_Store
 Thumbs.db
+
+# Archivos temporales de Office
+~$*
