@@ -20,6 +20,8 @@ services:
         sync: false
       - key: ALERT_EMAIL_TO
         sync: false
+      - key: BREVO_API_KEY
+        sync: false
       # Valores no secretos:
       - key: SMTP_HOST
         value: smtp.gmail.com
@@ -27,3 +29,16 @@ services:
         value: "587"
       - key: BANK_NAME
         value: Coopeve
+
+  # --- Sitio web estatico (la app como pagina web) ---
+  - type: web
+    name: coopeve-web
+    runtime: static
+    rootDir: app-movil
+    buildCommand: npm install && npx expo export --platform web
+    staticPublishPath: dist
+    pullRequestPreviewsEnabled: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
