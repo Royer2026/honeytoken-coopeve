@@ -5,6 +5,7 @@ import {
 } from 'react-native';
 import { colors, shadow } from '../theme';
 import { register } from '../api';
+import { notify } from '../notify';
 
 export default function RegisterScreen({ onRegistered, onGoLogin }) {
   const [fullName, setFullName] = useState('');
@@ -15,11 +16,11 @@ export default function RegisterScreen({ onRegistered, onGoLogin }) {
 
   const handleRegister = async () => {
     if (!fullName || !email || !username || !password) {
-      Alert.alert('Datos incompletos', 'Completa todos los campos.');
+      notify('Datos incompletos', 'Completa todos los campos.');
       return;
     }
     if (!email.includes('@')) {
-      Alert.alert('Correo invalido', 'Escribe un correo valido.');
+      notify('Correo invalido', 'Escribe un correo valido (debe tener @).');
       return;
     }
     setLoading(true);
@@ -27,7 +28,7 @@ export default function RegisterScreen({ onRegistered, onGoLogin }) {
       const profile = await register(fullName, email, username, password);
       onRegistered(profile);
     } catch (e) {
-      Alert.alert('No se pudo registrar', e.message);
+      notify('No se pudo registrar', e.message);
     } finally {
       setLoading(false);
     }

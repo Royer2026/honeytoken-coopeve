@@ -5,6 +5,7 @@ import {
 } from 'react-native';
 import { colors, shadow } from '../theme';
 import { login } from '../api';
+import { notify } from '../notify';
 
 export default function LoginScreen({ onLogin, onGoRegister }) {
   const [username, setUsername] = useState('');
@@ -13,7 +14,7 @@ export default function LoginScreen({ onLogin, onGoRegister }) {
 
   const handleLogin = async () => {
     if (!username || !password) {
-      Alert.alert('Datos incompletos', 'Ingrese su usuario y contrasena.');
+      notify('Datos incompletos', 'Ingrese su usuario y contrasena.');
       return;
     }
     setLoading(true);
@@ -21,7 +22,7 @@ export default function LoginScreen({ onLogin, onGoRegister }) {
       const profile = await login(username, password);
       onLogin(profile);
     } catch (e) {
-      Alert.alert('No se pudo iniciar sesion', e.message);
+      notify('No se pudo iniciar sesion', e.message);
     } finally {
       setLoading(false);
     }
@@ -75,7 +76,7 @@ export default function LoginScreen({ onLogin, onGoRegister }) {
               : <Text style={styles.buttonText}>Ingresar</Text>}
           </TouchableOpacity>
 
-          <TouchableOpacity onPress={() => Alert.alert('Coopeve', 'Comuniquese con su sucursal para recuperar su contrasena.')}>
+          <TouchableOpacity onPress={() => notify('Coopeve', 'Comuniquese con su sucursal para recuperar su contrasena.')}>
             <Text style={styles.link}>Olvide mi contrasena</Text>
           </TouchableOpacity>
 

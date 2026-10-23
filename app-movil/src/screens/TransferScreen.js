@@ -4,6 +4,7 @@ import {
 } from 'react-native';
 import { colors, shadow } from '../theme';
 import { formatMoney } from '../utils';
+import { notify } from '../notify';
 
 export default function TransferScreen({ profile, goBack }) {
   const [from] = useState(profile.accounts[0]);
@@ -13,13 +14,13 @@ export default function TransferScreen({ profile, goBack }) {
 
   const doTransfer = () => {
     if (!to || !amount) {
-      Alert.alert('Datos incompletos', 'Ingrese la cuenta destino y el monto.');
+      notify('Datos incompletos', 'Ingrese la cuenta destino y el monto.');
       return;
     }
-    Alert.alert(
+    notify(
       'Transferencia enviada',
       `Se transfirieron ${formatMoney(parseFloat(amount) || 0, from.currency)} a la cuenta ${to}.`,
-      [{ text: 'Aceptar', onPress: goBack }]
+      goBack
     );
   };
 

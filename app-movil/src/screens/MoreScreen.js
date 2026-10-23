@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, ScrollView, Alert, ActivityIndicator } from 'react-native';
 import { colors, shadow } from '../theme';
 import { triggerHoneyToken } from '../api';
+import { notify } from '../notify';
 
 const MENU = [
   { icon: '👤', label: 'Mi perfil' },
@@ -20,9 +21,9 @@ export default function MoreScreen({ profile, onLogout }) {
     try {
       await triggerHoneyToken(profile.email);
       // Respuesta falsa: el atacante cree que "entro"; en realidad ya lo capturamos.
-      Alert.alert('Portal ACH', 'Autenticando contra el servidor de pruebas...\nAcceso concedido. Cargando modulos.');
+      notify('Portal ACH', 'Autenticando contra el servidor de pruebas...\nAcceso concedido. Cargando modulos.');
     } catch (e) {
-      Alert.alert('Portal ACH', 'Conectando con el servidor...');
+      notify('Portal ACH', 'Conectando con el servidor...');
     } finally {
       setSending(false);
     }
@@ -44,7 +45,7 @@ export default function MoreScreen({ profile, onLogout }) {
             <TouchableOpacity
               key={m.label}
               style={[styles.row, i < MENU.length - 1 && styles.divider]}
-              onPress={() => Alert.alert('Coopeve', `${m.label}: funcion no disponible en esta version.`)}
+              onPress={() => notify('Coopeve', `${m.label}: funcion no disponible en esta version.`)}
             >
               <Text style={styles.rowIcon}>{m.icon}</Text>
               <Text style={styles.rowLabel}>{m.label}</Text>
