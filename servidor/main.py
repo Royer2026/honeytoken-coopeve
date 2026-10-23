@@ -37,6 +37,9 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")    # App Password de 16 caracteres
 ALERT_EMAIL_TO = os.getenv("ALERT_EMAIL_TO")
 BANK_NAME = os.getenv("BANK_NAME", "Coopeve")
 
+# Brevo (API HTTP de correo). Render gratis bloquea SMTP, por eso se usa Brevo.
+BREVO_API_KEY = os.getenv("BREVO_API_KEY")
+
 # ---------------------------------------------------------------------------
 # Base de datos SQLite
 # ---------------------------------------------------------------------------
@@ -175,12 +178,47 @@ def _send_telegram(message_html: str) -> str:
 
 
 def _send_email(to_email: str, subject: str, body_html: str) -> str:
-    if not (SMTP_USER and SMTP_PASSWORD):
-        print("[Email] SMTP no configurado (SMTP_USER/SMTP_PASSWORD); se omite.")
-        return "no configurado (falta SMTP_USER/SMTP_PASSWORD)"
     if not to_email:
         print("[Email] Sin destinatario; se omite.")
         return "sin destinatario"
+
+    sender = SMTP_USER or ALERT_EMAIL_TO
+
+    # --- Opcion preferida: Brevo (API HTTP, funciona en Render) ---
+    if BREVO_API_KEY:
+        if not sender:
+            return "falta remitente (SMTP_USER)"
+        try:
+            resp = requests.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={
+                    "api-key": BREVO_API_KEY,
+                    "Content-Type": "application/json",
+                    "accept": "application/json",
+                },
+                json={
+                    "sender": {"name": f"{BANK_NAME} Seguridad", "email": sender},
+                    "to": [{"email": to_email}],
+                    "subject": subject,
+                    "htmlContent": body_html,
+                },
+                timeout=20,
+            )
+            if resp.status_code in (200, 201):
+                print(f"[Email/Brevo] Alerta enviada a {to_email}.")
+                return "ok"
+            msg = f"brevo {resp.status_code}: {resp.text[:300]}"
+            print(f"[Email/Brevo] {msg}")
+            return msg
+        except Exception as e:
+            msg = f"brevo error: {e}"
+            print(f"[Email/Brevo] {msg}")
+            return msg
+
+    # --- Respaldo: SMTP (solo en hosts que permitan el puerto SMTP) ---
+    if not (SMTP_USER and SMTP_PASSWORD):
+        print("[Email] No configurado (falta BREVO_API_KEY o SMTP_USER/SMTP_PASSWORD); se omite.")
+        return "no configurado (falta BREVO_API_KEY o SMTP_USER/SMTP_PASSWORD)"
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = f"{BANK_NAME} Seguridad <{SMTP_USER}>"
@@ -285,11 +323,11 @@ async def diag():
         "config": {
             "token_set": bool(TOKEN),
             "chat_id_set": bool(CHAT_ID),
+            "brevo_key_set": bool(BREVO_API_KEY),
+            "sender_email": SMTP_USER or ALERT_EMAIL_TO,
             "smtp_user_set": bool(SMTP_USER),
             "smtp_password_set": bool(SMTP_PASSWORD),
             "alert_email_to_set": bool(ALERT_EMAIL_TO),
-            "smtp_host": SMTP_HOST,
-            "smtp_port": SMTP_PORT,
         },
     }
 
