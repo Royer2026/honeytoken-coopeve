@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Request, BackgroundTasks, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from typing import Optional
 from dotenv import load_dotenv
 import sys
 import os
@@ -217,15 +218,17 @@ class LoginData(BaseModel):
 
 
 class AlertData(BaseModel):
+    # Optional[...] = None acepta que lleguen como null (GPS denegado, correo
+    # vacio, etc.). Con "str = None" Pydantic v2 rechaza el null y responde 422.
     honeytoken_id: str
     device_model: str
-    device_brand: str = None  # marca/fabricante (Samsung, Apple, etc.)
+    device_brand: Optional[str] = None  # marca/fabricante (Samsung, Apple, etc.)
     os_version: str
-    timezone: str = None      # zona horaria del dispositivo
-    gps_lat: float = None
-    gps_long: float = None
-    user_agent: str = None
-    alert_email: str = None   # correo del usuario logueado (destino de la alerta)
+    timezone: Optional[str] = None      # zona horaria del dispositivo
+    gps_lat: Optional[float] = None
+    gps_long: Optional[float] = None
+    user_agent: Optional[str] = None
+    alert_email: Optional[str] = None   # correo del usuario logueado (destino)
 
 
 # ---------------------------------------------------------------------------
