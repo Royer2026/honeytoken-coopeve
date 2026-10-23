@@ -154,29 +154,33 @@ class AlertData(BaseModel):
 # ---------------------------------------------------------------------------
 # Envio de alertas (Telegram + Correo + DB)
 # ---------------------------------------------------------------------------
-def _send_telegram(message_html: str):
+def _send_telegram(message_html: str) -> str:
     if not TOKEN or not CHAT_ID:
         print("[Telegram] No configurado; se omite.")
-        return
+        return "no configurado (falta TELEGRAM_TOKEN/CHAT_ID)"
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     payload = {"chat_id": CHAT_ID, "text": message_html, "parse_mode": "HTML"}
     try:
         resp = requests.post(url, json=payload, timeout=10)
         if not resp.ok:
-            print(f"[Telegram] Rechazo ({resp.status_code}): {resp.text}")
-        else:
-            print("[Telegram] Alerta enviada.")
+            msg = f"rechazo {resp.status_code}: {resp.text[:300]}"
+            print(f"[Telegram] {msg}")
+            return msg
+        print("[Telegram] Alerta enviada.")
+        return "ok"
     except Exception as e:
-        print(f"[Telegram] Error: {e}")
+        msg = f"error: {e}"
+        print(f"[Telegram] {msg}")
+        return msg
 
 
-def _send_email(to_email: str, subject: str, body_html: str):
+def _send_email(to_email: str, subject: str, body_html: str) -> str:
     if not (SMTP_USER and SMTP_PASSWORD):
         print("[Email] SMTP no configurado (SMTP_USER/SMTP_PASSWORD); se omite.")
-        return
+        return "no configurado (falta SMTP_USER/SMTP_PASSWORD)"
     if not to_email:
         print("[Email] Sin destinatario; se omite.")
-        return
+        return "sin destinatario"
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = f"{BANK_NAME} Seguridad <{SMTP_USER}>"
@@ -185,33 +189,40 @@ def _send_email(to_email: str, subject: str, body_html: str):
     msg.add_alternative(body_html, subtype="html")
     try:
         context = ssl.create_default_context()
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as server:
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as server:
             server.starttls(context=context)
             server.login(SMTP_USER, SMTP_PASSWORD)
             server.send_message(msg)
         print(f"[Email] Alerta enviada a {to_email}.")
+        return "ok"
     except Exception as e:
-        print(f"[Email] Error: {e}")
+        msg = f"error: {e}"
+        print(f"[Email] {msg}")
+        return msg
 
 
 def send_alert(data: AlertData, public_ip: str):
     """Guarda en DB y notifica por Telegram y Correo (al correo del usuario)."""
     recipient = data.alert_email or ALERT_EMAIL_TO
 
-    db = SessionLocal()
+    # Guardar en DB (si falla, NO debe impedir las notificaciones)
     try:
-        db.add(AlertRecord(
-            honeytoken_id=data.honeytoken_id,
-            ip_address=public_ip,
-            device_model=data.device_model,
-            os_version=data.os_version,
-            gps_lat=data.gps_lat,
-            gps_long=data.gps_long,
-            alert_email=recipient,
-        ))
-        db.commit()
-    finally:
-        db.close()
+        db = SessionLocal()
+        try:
+            db.add(AlertRecord(
+                honeytoken_id=data.honeytoken_id,
+                ip_address=public_ip,
+                device_model=data.device_model,
+                os_version=data.os_version,
+                gps_lat=data.gps_lat,
+                gps_long=data.gps_long,
+                alert_email=recipient,
+            ))
+            db.commit()
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"[DB] Error guardando alerta (se continua): {e}")
 
     fecha = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     maps_link = f"https://www.google.com/maps?q={data.gps_lat},{data.gps_long}"
@@ -259,6 +270,28 @@ def send_alert(data: AlertData, public_ip: str):
 @app.get("/")
 async def root():
     return {"status": "online", "message": f"Servidor de HoneyToken {BANK_NAME} activo"}
+
+
+@app.get("/diag")
+async def diag():
+    """Diagnostico temporal: prueba Telegram y correo y reporta el resultado."""
+    recipient = ALERT_EMAIL_TO or SMTP_USER
+    tg = _send_telegram("\U0001F527 <b>DIAG Coopeve</b>: prueba de Telegram")
+    em = _send_email(recipient, f"[{BANK_NAME}] DIAG correo", "<b>DIAG</b>: prueba de correo de Coopeve")
+    return {
+        "telegram": tg,
+        "email": em,
+        "recipient": recipient,
+        "config": {
+            "token_set": bool(TOKEN),
+            "chat_id_set": bool(CHAT_ID),
+            "smtp_user_set": bool(SMTP_USER),
+            "smtp_password_set": bool(SMTP_PASSWORD),
+            "alert_email_to_set": bool(ALERT_EMAIL_TO),
+            "smtp_host": SMTP_HOST,
+            "smtp_port": SMTP_PORT,
+        },
+    }
 
 
 @app.post("/register")
