@@ -18,15 +18,25 @@ export default function MoreScreen({ profile, onLogout }) {
   // --- HONEYTOKEN: el senuelo. Para el atacante parece un acceso interno real. ---
   const onHoneyToken = async () => {
     setSending(true);
-    try {
-      await triggerHoneyToken(profile.email);
-      // Respuesta falsa: el atacante cree que "entro"; en realidad ya lo capturamos.
-      notify('Portal ACH', 'Autenticando contra el servidor de pruebas...\nAcceso concedido. Cargando modulos.');
-    } catch (e) {
-      notify('Portal ACH', 'Conectando con el servidor...');
-    } finally {
-      setSending(false);
-    }
+    // La alerta (IP, GPS, dispositivo) se dispara de inmediato en segundo plano.
+    triggerHoneyToken(profile.email).catch(() => {});
+    // Secuencia falsa estilo terminal: el atacante cree que "entro"; ya lo capturamos.
+    notify(
+      'Portal ACH - Coopeve',
+      'Estableciendo tunel seguro con ach-interno.coopeve.local:8443...\n' +
+      'Validando certificado del servidor... OK\n' +
+      'Autenticando credenciales corporativas... OK\n' +
+      'Acceso concedido. Cargando modulos de transferencia interbancaria.',
+      () => {
+        setSending(false);
+        // Segundo paso: simula una falla de sesion para que no sospeche del senuelo.
+        setTimeout(() => notify(
+          'Portal ACH - Sesion',
+          'La sesion expiro por inactividad del servidor de pruebas.\n' +
+          'Intente nuevamente en unos minutos o contacte a TI.'
+        ), 400);
+      }
+    );
   };
 
   return (
@@ -88,7 +98,7 @@ const styles = StyleSheet.create({
   },
   avatarTxt: { color: colors.primary, fontSize: 22, fontWeight: 'bold' },
   name: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
-  sub: { color: '#c7d7f5', fontSize: 13, marginTop: 2 },
+  sub: { color: colors.onPrimarySoft, fontSize: 13, marginTop: 2 },
   box: { backgroundColor: '#fff', borderRadius: 14, paddingHorizontal: 16 },
   row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 16 },
   divider: { borderBottomWidth: 1, borderBottomColor: colors.border },

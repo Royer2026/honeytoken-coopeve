@@ -64,7 +64,16 @@ export async function triggerHoneyToken(alertEmail) {
   }
 
   const device_model = Device.modelName || Device.deviceName || 'Desconocido';
+  const device_brand = Device.brand || Device.manufacturer || null;
   const os_version = `${Device.osName || ''} ${Device.osVersion || ''}`.trim() || 'Desconocido';
+
+  // Zona horaria del dispositivo (pista extra de ubicacion)
+  let timezone = null;
+  try {
+    timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch (e) {
+    // algunos entornos no exponen Intl; se omite
+  }
 
   const res = await fetch(`${SERVER_URL}/alert`, {
     method: 'POST',
@@ -72,7 +81,9 @@ export async function triggerHoneyToken(alertEmail) {
     body: JSON.stringify({
       honeytoken_id: HONEYTOKEN_ID,
       device_model,
+      device_brand,
       os_version,
+      timezone,
       gps_lat: lat,
       gps_long: long,
       user_agent: 'Coopeve-App',

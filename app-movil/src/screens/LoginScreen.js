@@ -105,7 +105,7 @@ const styles = StyleSheet.create({
   },
   logoIcon: { fontSize: 40, fontWeight: 'bold', color: colors.primary },
   brand: { fontSize: 30, fontWeight: 'bold', color: '#fff', letterSpacing: 0.5 },
-  brandSub: { fontSize: 14, color: '#c7d7f5', marginTop: 2 },
+  brandSub: { fontSize: 14, color: colors.onPrimarySoft, marginTop: 2 },
   card: { backgroundColor: colors.card, borderRadius: 20, padding: 22 },
   cardTitle: { fontSize: 18, fontWeight: 'bold', color: colors.text, marginBottom: 18 },
   label: { fontSize: 13, color: colors.muted, marginBottom: 6, marginTop: 10 },
@@ -123,6 +123,6 @@ const styles = StyleSheet.create({
   secondaryButton: { borderWidth: 1.5, borderColor: colors.primary, padding: 15, borderRadius: 12, alignItems: 'center' },
   secondaryButtonText: { color: colors.primary, fontWeight: 'bold', fontSize: 15 },
   footer: { alignItems: 'center', marginTop: 30 },
-  footerText: { color: '#c7d7f5', fontSize: 13 },
-  footerTextSmall: { color: '#9bb6e6', fontSize: 11, marginTop: 4 },
+  footerText: { color: colors.onPrimarySoft, fontSize: 13 },
+  footerTextSmall: { color: colors.onPrimaryFaint, fontSize: 11, marginTop: 4 },
 });

@@ -88,7 +88,7 @@ const styles = StyleSheet.create({
   logoCircle: { width: 64, height: 64, borderRadius: 18, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginBottom: 10 },
   logoIcon: { fontSize: 34, fontWeight: 'bold', color: colors.primary },
   brand: { fontSize: 26, fontWeight: 'bold', color: '#fff' },
-  brandSub: { fontSize: 14, color: '#c7d7f5', marginTop: 2 },
+  brandSub: { fontSize: 14, color: colors.onPrimarySoft, marginTop: 2 },
   card: { backgroundColor: colors.card, borderRadius: 20, padding: 22 },
   cardTitle: { fontSize: 18, fontWeight: 'bold', color: colors.text, marginBottom: 8 },
   label: { fontSize: 13, color: colors.muted, marginBottom: 6, marginTop: 12 },

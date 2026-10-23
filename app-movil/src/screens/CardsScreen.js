@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet, Text, View, ScrollView } from 'react-native';
 import { colors, shadow } from '../theme';
 
-const cardColor = (i) => (i % 2 === 0 ? ['#0046b8', '#00338a'] : ['#1e293b', '#0f172a']);
+const cardColor = (i) => (i % 2 === 0 ? ['#0e7a3a', '#0a5c2c'] : ['#1e293b', '#0f172a']);
 
 export default function CardsScreen({ profile }) {
   return (

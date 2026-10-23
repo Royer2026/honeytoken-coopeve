@@ -39,10 +39,10 @@ export default function TransferScreen({ profile, goBack }) {
             <Text style={styles.fromBal}>{formatMoney(from.balance, from.currency)}</Text>
           </View>
 
-          <Text style={styles.label}>Cuenta / IBAN destino</Text>
+          <Text style={styles.label}>Cuenta destino</Text>
           <TextInput
             style={styles.input}
-            placeholder="CR05 0152 0000 0000 0000"
+            placeholder="04-01-0000-000000"
             value={to}
             onChangeText={setTo}
             placeholderTextColor="#94a3b8"
@@ -79,13 +79,13 @@ export default function TransferScreen({ profile, goBack }) {
 const styles = StyleSheet.create({
   header: { backgroundColor: colors.primary, paddingTop: 54, paddingHorizontal: 20, paddingBottom: 20 },
   back: { marginBottom: 8 },
-  backTxt: { color: '#c7d7f5', fontSize: 15 },
+  backTxt: { color: colors.onPrimarySoft, fontSize: 15 },
   title: { color: '#fff', fontSize: 22, fontWeight: 'bold' },
   card: { backgroundColor: '#fff', borderRadius: 16, padding: 18 },
   label: { fontSize: 13, color: colors.muted, marginTop: 14, marginBottom: 6 },
   fromBox: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    backgroundColor: '#eaf1ff', borderRadius: 12, padding: 14,
+    backgroundColor: colors.softTint, borderRadius: 12, padding: 14,
   },
   fromType: { fontSize: 14, fontWeight: '600', color: colors.text },
   fromBal: { fontSize: 14, fontWeight: 'bold', color: colors.primary },

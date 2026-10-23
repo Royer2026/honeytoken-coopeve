@@ -1,13 +1,17 @@
-// Paleta y estilos base de la banca Coopeve
+// Paleta y estilos base de la banca Coopeve (identidad verde y blanco)
 export const colors = {
-  primary: '#0046b8',
-  primaryDark: '#00338a',
-  accent: '#0ea5e9',
-  bg: '#eef2f7',
+  primary: '#0e7a3a',       // verde banca
+  primaryDark: '#0a5c2c',   // verde oscuro (encabezados/degradados)
+  accent: '#22c55e',        // verde claro de acento
+  bg: '#eef4f0',            // fondo blanco verdoso muy suave
   card: '#ffffff',
   text: '#0f172a',
   muted: '#64748b',
   border: '#e2e8f0',
+  // Tonos suaves derivados del verde (textos y cajas sobre el primary)
+  onPrimarySoft: '#bfe3cc', // subtitulos claros sobre fondo verde
+  onPrimaryFaint: '#8fd0a6',// textos pequenos sobre fondo verde
+  softTint: '#e3f5ea',      // cajas/iconos con tinte verde claro
   green: '#16a34a',
   red: '#dc2626',
   gold: '#d4af37',

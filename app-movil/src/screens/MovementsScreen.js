@@ -33,7 +33,7 @@ export default function MovementsScreen({ profile }) {
 const styles = StyleSheet.create({
   header: { backgroundColor: colors.primary, paddingTop: 54, paddingHorizontal: 20, paddingBottom: 20 },
   title: { color: '#fff', fontSize: 22, fontWeight: 'bold' },
-  sub: { color: '#c7d7f5', fontSize: 13, marginTop: 2 },
+  sub: { color: colors.onPrimarySoft, fontSize: 13, marginTop: 2 },
   box: { backgroundColor: '#fff', borderRadius: 14, paddingHorizontal: 16 },
   row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14 },
   divider: { borderBottomWidth: 1, borderBottomColor: colors.border },

@@ -5,7 +5,7 @@ import { formatMoney, formatDate } from '../utils';
 
 const QUICK = [
   { id: 'transfer', icon: '⇄', label: 'Transferir' },
-  { id: 'sinpe', icon: '📱', label: 'SINPE Movil' },
+  { id: 'yappy', icon: '📱', label: 'Yappy' },
   { id: 'pay', icon: '🧾', label: 'Pagar' },
   { id: 'more', icon: '☰', label: 'Mas' },
 ];
@@ -87,7 +87,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary, paddingTop: 54, paddingHorizontal: 20, paddingBottom: 70,
     borderBottomLeftRadius: 28, borderBottomRightRadius: 28,
   },
-  hello: { color: '#c7d7f5', fontSize: 15 },
+  hello: { color: colors.onPrimarySoft, fontSize: 15 },
   name: { color: '#fff', fontSize: 24, fontWeight: 'bold', marginBottom: 18 },
   mainCard: { backgroundColor: '#fff', borderRadius: 18, padding: 20 },
   mainLabel: { color: colors.muted, fontSize: 13 },
@@ -101,7 +101,7 @@ const styles = StyleSheet.create({
   },
   quickItem: { alignItems: 'center', flex: 1 },
   quickIconBox: {
-    width: 46, height: 46, borderRadius: 14, backgroundColor: '#eaf1ff',
+    width: 46, height: 46, borderRadius: 14, backgroundColor: colors.softTint,
     alignItems: 'center', justifyContent: 'center', marginBottom: 6,
   },
   quickIcon: { fontSize: 20, color: colors.primary },
