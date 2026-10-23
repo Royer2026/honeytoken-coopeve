@@ -2,8 +2,15 @@ from fastapi import FastAPI, Request, BackgroundTasks, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
+import sys
 import os
 import copy
+
+# Hacer que los print() se impriman al instante en los logs (sin buffer)
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+except Exception:
+    pass
 import smtplib
 import ssl
 from email.message import EmailMessage
