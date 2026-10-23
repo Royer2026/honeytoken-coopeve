@@ -263,7 +263,11 @@ def send_alert(data: AlertData, public_ip: str):
         print(f"[DB] Error guardando alerta (se continua): {e}")
 
     fecha = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    maps_link = f"https://www.google.com/maps?q={data.gps_lat},{data.gps_long}"
+    has_gps = data.gps_lat is not None and data.gps_long is not None
+    gps_text = f"{data.gps_lat}, {data.gps_long}" if has_gps else "No disponible (permiso denegado)"
+    maps_link = f"https://www.google.com/maps?q={data.gps_lat},{data.gps_long}" if has_gps else None
+    mapa_tg = f"\U0001F5FA️ <b>Mapa:</b> {maps_link}\n" if maps_link else ""
+    mapa_btn = (f'<a href="{maps_link}" style="display:inline-block;margin-top:16px;background:#2563eb;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-size:14px">&#128506;&#65039; Ver ubicacion en Google Maps</a>' if maps_link else '')
 
     telegram_html = (
         f"\U0001F6A8 <b>ALERTA DE SEGURIDAD: HONEYTOKEN ACTIVADO</b> \U0001F6A8\n\n"
@@ -271,8 +275,8 @@ def send_alert(data: AlertData, public_ip: str):
         f"\U0001F464 <b>Cuenta:</b> {recipient or 'N/D'}\n"
         f"\U0001F310 <b>IP Publica:</b> {public_ip}\n"
         f"\U0001F4F1 <b>Dispositivo:</b> {data.device_model} ({data.os_version})\n"
-        f"\U0001F4CD <b>GPS:</b> {data.gps_lat}, {data.gps_long}\n"
-        f"\U0001F5FA️ <b>Mapa:</b> {maps_link}\n"
+        f"\U0001F4CD <b>Ubicacion:</b> {gps_text}\n"
+        f"{mapa_tg}"
         f"⏰ <b>Fecha:</b> {fecha}\n\n"
         f"⚠️ Alerta guardada en DB y notificada."
     )
@@ -289,10 +293,10 @@ def send_alert(data: AlertData, public_ip: str):
           <tr><td style="padding:8px 0;color:#64748b">Cuenta</td><td style="padding:8px 0">{recipient or 'N/D'}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">IP publica</td><td style="padding:8px 0">{public_ip}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">Dispositivo</td><td style="padding:8px 0">{data.device_model} ({data.os_version})</td></tr>
-          <tr><td style="padding:8px 0;color:#64748b">GPS</td><td style="padding:8px 0">{data.gps_lat}, {data.gps_long}</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Ubicacion</td><td style="padding:8px 0">{gps_text}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">Fecha</td><td style="padding:8px 0">{fecha}</td></tr>
         </table>
-        <a href="{maps_link}" style="display:inline-block;margin-top:16px;background:#2563eb;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-size:14px">&#128506;&#65039; Ver ubicacion en Google Maps</a>
+        {mapa_btn}
         <p style="margin-top:20px;font-size:12px;color:#94a3b8">Sistema de seguridad defensiva de {BANK_NAME}. Alerta registrada en la base de datos.</p>
       </div>
     </div>
