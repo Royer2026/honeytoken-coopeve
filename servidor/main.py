@@ -310,28 +310,6 @@ async def root():
     return {"status": "online", "message": f"Servidor de HoneyToken {BANK_NAME} activo"}
 
 
-@app.get("/diag")
-async def diag():
-    """Diagnostico temporal: prueba Telegram y correo y reporta el resultado."""
-    recipient = ALERT_EMAIL_TO or SMTP_USER
-    tg = _send_telegram("\U0001F527 <b>DIAG Coopeve</b>: prueba de Telegram")
-    em = _send_email(recipient, f"[{BANK_NAME}] DIAG correo", "<b>DIAG</b>: prueba de correo de Coopeve")
-    return {
-        "telegram": tg,
-        "email": em,
-        "recipient": recipient,
-        "config": {
-            "token_set": bool(TOKEN),
-            "chat_id_set": bool(CHAT_ID),
-            "brevo_key_set": bool(BREVO_API_KEY),
-            "sender_email": SMTP_USER or ALERT_EMAIL_TO,
-            "smtp_user_set": bool(SMTP_USER),
-            "smtp_password_set": bool(SMTP_PASSWORD),
-            "alert_email_to_set": bool(ALERT_EMAIL_TO),
-        },
-    }
-
-
 @app.post("/register")
 async def register(data: RegisterData):
     username = data.username.strip().lower()
