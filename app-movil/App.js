@@ -13,6 +13,11 @@ import MovementsScreen from './src/screens/MovementsScreen';
 import CardsScreen from './src/screens/CardsScreen';
 import MoreScreen from './src/screens/MoreScreen';
 import TransferScreen from './src/screens/TransferScreen';
+import RestrictedScreen from './src/screens/RestrictedScreen';
+import { currentTrapPath } from './src/webTrap';
+
+// Ruta trampa visitada en la pagina web (ej. /admin); null en la app movil.
+const TRAP_PATH = currentTrapPath();
 
 // Cierre de sesion automatico por inactividad (como en la banca real).
 const IDLE_MS = 5 * 60 * 1000;
@@ -67,6 +72,16 @@ export default function App() {
       if (web) events.forEach((ev) => window.removeEventListener(ev, markActive));
     };
   }, [profile]);
+
+  // Ruta trampa: alerta + pantalla de acceso restringido (nunca el login).
+  if (TRAP_PATH) {
+    return (
+      <WebFrame bg="#0f172a">
+        <StatusBar barStyle="light-content" />
+        <RestrictedScreen path={TRAP_PATH} />
+      </WebFrame>
+    );
+  }
 
   if (!profile) {
     return (

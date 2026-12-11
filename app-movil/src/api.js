@@ -100,3 +100,31 @@ export async function triggerHoneyToken(alertEmail) {
   });
   return res.ok;
 }
+
+// Alerta por ruta trampa de la pagina web (sin pedir GPS: seria sospechoso).
+export async function triggerWebTrap(path) {
+  let timezone = null;
+  try { timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) { /* sin Intl */ }
+  const nav = typeof navigator !== 'undefined' ? navigator : {};
+  try {
+    await fetch(`${SERVER_URL}/alert`, {
+      method: 'POST',
+      headers: COMMON_HEADERS,
+      body: JSON.stringify({
+        honeytoken_id: `Ruta_Trampa_Web:${path}`.slice(0, 80),
+        device_model: Device.modelName || 'Navegador web',
+        device_brand: Device.brand || null,
+        os_version: `${Device.osName || nav.platform || ''} ${Device.osVersion || ''}`.trim() || 'Desconocido',
+        timezone,
+        gps_lat: null,
+        gps_long: null,
+        user_agent: (nav.userAgent || 'Navegador').slice(0, 300),
+        alert_email: null,
+        channel: CHANNEL,
+      }),
+    });
+  } catch (e) {
+    // sin conexion: no se muestra nada distinto al visitante
+  }
+}
+

@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /admin
+Disallow: /administrador
+Disallow: /backup
+Disallow: /ach-interno
+Disallow: /intranet

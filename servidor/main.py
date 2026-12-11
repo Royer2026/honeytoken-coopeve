@@ -95,6 +95,8 @@ class AlertRecord(Base):
     channel = Column(String)        # canal por donde llego el atacante (qr, whatsapp...)
     timestamp = Column(DateTime, default=datetime.datetime.utcnow)
     status = Column(String, default="Pendiente")
+    telegram_status = Column(String)  # resultado del envio por Telegram ("ok" o el error)
+    email_status = Column(String)     # resultado del envio por correo ("ok" o el error)
 
 
 class User(Base):
@@ -127,6 +129,8 @@ def _migrate_alert_columns():
         "geo_country": "VARCHAR",
         "geo_isp": "VARCHAR",
         "channel": "VARCHAR",
+        "telegram_status": "VARCHAR",
+        "email_status": "VARCHAR",
     }
     try:
         from sqlalchemy import inspect, text
@@ -346,9 +350,17 @@ def _send_email(to_email: str, subject: str, body_html: str) -> str:
         return "sin destinatario"
 
     sender = SMTP_USER or ALERT_EMAIL_TO
+    brevo_error = None
+
+    # Las claves de API de Brevo empiezan con "xkeysib-". Si la clave no tiene
+    # ese formato (p. ej. quedo el texto de ejemplo), no se intenta Brevo.
+    brevo_ok = bool(BREVO_API_KEY) and BREVO_API_KEY.startswith("xkeysib-")
+    if BREVO_API_KEY and not brevo_ok:
+        brevo_error = "BREVO_API_KEY invalida (debe empezar con xkeysib-)"
+        print(f"[Email/Brevo] {brevo_error}; se intenta SMTP.")
 
     # --- Opcion preferida: Brevo (API HTTP, funciona en Render) ---
-    if BREVO_API_KEY:
+    if brevo_ok:
         if not sender:
             return "falta remitente (SMTP_USER)"
         try:
@@ -369,19 +381,18 @@ def _send_email(to_email: str, subject: str, body_html: str) -> str:
             )
             if resp.status_code in (200, 201):
                 print(f"[Email/Brevo] Alerta enviada a {to_email}.")
-                return "ok"
-            msg = f"brevo {resp.status_code}: {resp.text[:300]}"
-            print(f"[Email/Brevo] {msg}")
-            return msg
+                return "ok (brevo)"
+            brevo_error = f"brevo {resp.status_code}: {resp.text[:250]}"
+            print(f"[Email/Brevo] {brevo_error}; se intenta SMTP.")
         except Exception as e:
-            msg = f"brevo error: {e}"
-            print(f"[Email/Brevo] {msg}")
-            return msg
+            brevo_error = f"brevo error: {e}"
+            print(f"[Email/Brevo] {brevo_error}; se intenta SMTP.")
 
     # --- Respaldo: SMTP (solo en hosts que permitan el puerto SMTP) ---
     if not (SMTP_USER and SMTP_PASSWORD):
-        print("[Email] No configurado (falta BREVO_API_KEY o SMTP_USER/SMTP_PASSWORD); se omite.")
-        return "no configurado (falta BREVO_API_KEY o SMTP_USER/SMTP_PASSWORD)"
+        msg = brevo_error or "no configurado (falta BREVO_API_KEY o SMTP_USER/SMTP_PASSWORD)"
+        print(f"[Email] {msg}; se omite.")
+        return msg
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = f"{BANK_NAME} Seguridad <{SMTP_USER}>"
@@ -395,9 +406,9 @@ def _send_email(to_email: str, subject: str, body_html: str) -> str:
             server.login(SMTP_USER, SMTP_PASSWORD)
             server.send_message(msg)
         print(f"[Email] Alerta enviada a {to_email}.")
-        return "ok"
+        return "ok (smtp)"
     except Exception as e:
-        msg = f"error: {e}"
+        msg = f"smtp error: {e}" + (f" | antes: {brevo_error}" if brevo_error else "")
         print(f"[Email] {msg}")
         return msg
 
@@ -413,10 +424,11 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
     geo_line = ", ".join([x for x in (geo["city"], geo["region"], geo["country"]) if x]) or "No disponible"
 
     # Guardar en DB (si falla, NO debe impedir las notificaciones)
+    record_id = None
     try:
         db = SessionLocal()
         try:
-            db.add(AlertRecord(
+            rec = AlertRecord(
                 honeytoken_id=data.honeytoken_id,
                 ip_address=public_ip,
                 device_model=data.device_model,
@@ -433,8 +445,10 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
                 geo_isp=geo["isp"],
                 alert_email=recipient,
                 channel=channel,
-            ))
+            )
+            db.add(rec)
             db.commit()
+            record_id = rec.id
         finally:
             db.close()
     except Exception as e:
@@ -506,8 +520,23 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
     </div>
     """
 
-    _send_telegram(telegram_html)
-    _send_email(recipient, f"[{BANK_NAME}] Alerta de seguridad: HoneyToken activado", email_html)
+    tg_result = _send_telegram(telegram_html)
+    mail_result = _send_email(recipient, f"[{BANK_NAME}] Alerta de seguridad: HoneyToken activado", email_html)
+
+    # Guardar el resultado de cada envio: en el panel se ve si el correo fallo y por que.
+    if record_id is not None:
+        try:
+            db = SessionLocal()
+            try:
+                rec = db.get(AlertRecord, record_id)
+                if rec:
+                    rec.telegram_status = (tg_result or "")[:300]
+                    rec.email_status = (mail_result or "")[:300]
+                    db.commit()
+            finally:
+                db.close()
+        except Exception as e:
+            print(f"[DB] No se pudo guardar el resultado de envio: {e}")
 
 
 def web_alert(request: Request, token: str, background_tasks: BackgroundTasks, extra_ua: str = None):
@@ -641,6 +670,63 @@ def _panel_auth(creds: HTTPBasicCredentials = Depends(_basic)):
         raise HTTPException(status_code=401, detail="No autorizado", headers={"WWW-Authenticate": "Basic"})
 
 
+def _badge(v):
+    if not v:
+        return "&mdash;"
+    if v.startswith("ok"):
+        return '<span class="ok">enviado</span>'
+    return f'<span class="bad">{html.escape(v[:160])}</span>'
+
+
+def config_report():
+    """Que esta configurado para notificar (sin mostrar ningun secreto)."""
+    brevo_fmt = bool(BREVO_API_KEY) and BREVO_API_KEY.startswith("xkeysib-")
+    sender = SMTP_USER or ALERT_EMAIL_TO
+
+    def real(addr):
+        # Detecta correos de ejemplo que quedaron sin cambiar.
+        return bool(addr) and not any(x in addr.lower() for x in ("correo_de_la_banca", "tucorreo", "ejemplo", "example"))
+
+    def mail_line(nombre, addr):
+        if not addr:
+            return (False, f"{nombre} FALTA")
+        if not real(addr):
+            return (False, f"{nombre} = {addr}  <- es un texto de EJEMPLO, pon un correo real")
+        return (True, f"{nombre} = {addr}")
+
+    out = [
+        (bool(TOKEN and CHAT_ID), "Telegram: TELEGRAM_TOKEN y TELEGRAM_CHAT_ID " + ("configurados" if TOKEN and CHAT_ID else "FALTAN")),
+        mail_line("Destino de las alertas ALERT_EMAIL_TO", ALERT_EMAIL_TO),
+        mail_line("Remitente SMTP_USER", sender),
+    ]
+    if BREVO_API_KEY:
+        out.append((brevo_fmt, "BREVO_API_KEY " + ("con formato correcto (xkeysib-...)" if brevo_fmt else "INVALIDA: debe empezar con xkeysib-")))
+    else:
+        out.append((False, "BREVO_API_KEY no configurada (en Render el SMTP de Gmail esta bloqueado: hace falta Brevo)"))
+    out.append((bool(SMTP_USER and SMTP_PASSWORD), "SMTP de respaldo (Gmail) " + ("configurado" if SMTP_USER and SMTP_PASSWORD else "no configurado")))
+    return out
+
+
+@app.get("/panel/prueba-correo", response_class=HTMLResponse, include_in_schema=False)
+async def panel_test_email(_: None = Depends(_panel_auth)):
+    destino = ALERT_EMAIL_TO
+    resultado = _send_email(
+        destino,
+        f"[{BANK_NAME}] Prueba de correo del panel de seguridad",
+        f"<p>Este es un correo de prueba del panel de alertas de {html.escape(BANK_NAME)}. "
+        "Si lo recibes, las alertas por correo funcionan.</p>",
+    )
+    ok = resultado.startswith("ok")
+    consejo = "" if ok else (
+        "<p>Revisa: que BREVO_API_KEY empiece con <b>xkeysib-</b>, que el remitente (SMTP_USER) "
+        "este verificado en Brevo (Senders &amp; IP &gt; Senders) y la carpeta de <b>spam</b>.</p>")
+    return (f"<html><body style='font-family:system-ui;padding:30px'>"
+            f"<h2>{'&#9989; Correo enviado' if ok else '&#10060; El correo fallo'}</h2>"
+            f"<p>Destino: {html.escape(destino or 'sin destino (falta ALERT_EMAIL_TO)')}</p>"
+            f"<p>Resultado: <code>{html.escape(resultado)}</code></p>{consejo}"
+            f"<p><a href='/panel'>&larr; Volver al panel</a></p></body></html>")
+
+
 @app.get("/panel", response_class=HTMLResponse, include_in_schema=False)
 async def panel(_: None = Depends(_panel_auth)):
     db = SessionLocal()
@@ -662,9 +748,11 @@ async def panel(_: None = Depends(_panel_auth)):
         trs.append(
             f"<tr><td>{r.id}</td><td>{e(fecha)}</td><td><b>{e(r.honeytoken_id)}</b></td><td>{e(r.channel)}</td>"
             f"<td>{e(r.ip_address)}</td><td>{e(lugar)}</td><td>{e(r.geo_isp)}</td>"
-            f"<td>{e(r.device_model)}<br><small>{e(r.os_version)}</small></td><td>{mapa}</td></tr>"
+            f"<td>{e(r.device_model)}<br><small>{e(r.os_version)}</small></td><td>{mapa}</td>"
+            f"<td>{_badge(r.telegram_status)}</td><td>{_badge(r.email_status)}</td></tr>"
         )
-    body = "".join(trs) or '<tr><td colspan="9" style="text-align:center;padding:30px">Sin alertas todavia.</td></tr>'
+    body = "".join(trs) or '<tr><td colspan="11" style="text-align:center;padding:30px">Sin alertas todavia.</td></tr>'
+    diag = "".join(f"<li>{'&#9989;' if ok else '&#10060;'} {html.escape(txt)}</li>" for ok, txt in config_report())
     return f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 <title>Panel de alertas - {html.escape(BANK_NAME)}</title>
@@ -678,13 +766,19 @@ header{{background:#0e7a3a;color:#fff;padding:20px 28px}} h1{{margin:0;font-size
 table{{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;font-size:13px}}
 th{{background:#e2e8f0;text-align:left;padding:10px}} td{{padding:10px;border-top:1px solid #e2e8f0;vertical-align:top}}
 a{{color:#0e7a3a}}
+.diag{{background:#fff;border-radius:12px;margin:0 28px 20px;padding:14px 20px;box-shadow:0 2px 6px rgba(0,0,0,.06);font-size:14px}}
+.diag ul{{margin:8px 0 12px;padding-left:4px;list-style:none}} .diag li{{margin:4px 0}}
+.btn{{display:inline-block;background:#0e7a3a;color:#fff;text-decoration:none;padding:8px 14px;border-radius:8px}}
+.ok{{color:#15803d;font-weight:600}} .bad{{color:#b91c1c;font-size:12px}}
 </style></head><body>
 <header><h1>&#128737;&#65039; Panel de alertas &mdash; {html.escape(BANK_NAME)}</h1>
 <div style="opacity:.85;font-size:13px;margin-top:4px">Ultimas 200 activaciones del honeytoken (hora de Panama)</div></header>
 <div class="kpis"><div class="kpi">Total<b>{total}</b></div><div class="kpi">Hoy<b>{hoy_n}</b></div>
 <div class="kpi">Con GPS<b>{con_gps}</b></div></div>
+<div class="diag"><b>Estado de las notificaciones</b><ul>{diag}</ul>
+<a class="btn" href="/panel/prueba-correo">Enviar correo de prueba</a></div>
 <div class="wrap"><table><tr><th>#</th><th>Fecha</th><th>Senuelo</th><th>Canal</th><th>IP</th><th>Ubicacion</th>
-<th>ISP</th><th>Dispositivo</th><th>GPS</th></tr>{body}</table></div></body></html>"""
+<th>ISP</th><th>Dispositivo</th><th>GPS</th><th>Telegram</th><th>Correo</th></tr>{body}</table></div></body></html>"""
 
 
 if __name__ == "__main__":
