@@ -91,7 +91,7 @@ class AlertRecord(Base):
     geo_region = Column(String)
     geo_country = Column(String)
     geo_isp = Column(String)        # proveedor de internet
-    alert_email = Column(String)
+    alert_email = Column(String)    # correo de la cuenta usada por el atacante (solo dato)
     channel = Column(String)        # canal por donde llego el atacante (qr, whatsapp...)
     timestamp = Column(DateTime, default=datetime.datetime.utcnow)
     status = Column(String, default="Pendiente")
@@ -109,7 +109,22 @@ class User(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 
-Base.metadata.create_all(bind=engine)
+
+def _create_tables_with_retry(intentos: int = 10, espera: float = 3.0):
+    """Crea las tablas; si la base aun no acepta conexiones (p. ej. PostgreSQL
+    de Render recien creado), reintenta unos segundos en vez de caerse."""
+    for i in range(1, intentos + 1):
+        try:
+            Base.metadata.create_all(bind=engine)
+            return
+        except Exception as e:
+            if i == intentos:
+                raise
+            print(f"[DB] Base no disponible (intento {i}/{intentos}): {e}; reintento en {espera}s")
+            time.sleep(espera)
+
+
+_create_tables_with_retry()
 
 
 def _migrate_alert_columns():
@@ -276,7 +291,7 @@ class AlertData(BaseModel):
     gps_lat: Optional[float] = Field(default=None, ge=-90, le=90)
     gps_long: Optional[float] = Field(default=None, ge=-180, le=180)
     user_agent: Optional[str] = Field(default=None, max_length=300)
-    alert_email: Optional[str] = Field(default=None, max_length=120)  # correo del usuario logueado
+    alert_email: Optional[str] = Field(default=None, max_length=120)  # correo de la cuenta logueada (solo dato)
     channel: Optional[str] = Field(default=None, max_length=40)       # canal de origen (?c=qr)
 
 
@@ -415,7 +430,11 @@ def _send_email(to_email: str, subject: str, body_html: str) -> str:
 
 def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_language: str = None):
     """Guarda en DB y notifica por Telegram y Correo (al correo del usuario)."""
-    recipient = data.alert_email or ALERT_EMAIL_TO
+    # Las alertas van SIEMPRE al equipo de seguridad (ALERT_EMAIL_TO), nunca a
+    # la cuenta que activo el senuelo: si un atacante se registra con su propio
+    # correo, avisarle le revelaria la trampa. Su correo queda solo como dato.
+    recipient = ALERT_EMAIL_TO
+    account_email = data.alert_email or None
     ua = user_agent or data.user_agent or "Desconocido"
     channel = data.channel or "directo"
 
@@ -443,7 +462,7 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
                 geo_region=geo["region"],
                 geo_country=geo["country"],
                 geo_isp=geo["isp"],
-                alert_email=recipient,
+                alert_email=account_email,
                 channel=channel,
             )
             db.add(rec)
@@ -470,7 +489,7 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
     os_txt = e(data.os_version)
     ua_txt = e(ua[:300])
     lang_txt = e(accept_language or "N/D")
-    rcpt_txt = e(recipient or "N/D")
+    rcpt_txt = e(account_email or "N/D (sin sesion o usuario demo)")
     ch_txt = e(channel)
     geo_txt = e(geo_line)
     isp_txt = e(geo["isp"] or "N/D")
@@ -480,7 +499,7 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
         f"\U0001F6A8 <b>ALERTA DE SEGURIDAD: HONEYTOKEN ACTIVADO</b> \U0001F6A8\n\n"
         f"\U0001F539 <b>Token:</b> {token_txt}\n"
         f"\U0001F4CC <b>Canal:</b> {ch_txt}\n"
-        f"\U0001F464 <b>Cuenta:</b> {rcpt_txt}\n"
+        f"\U0001F464 <b>Cuenta usada:</b> {rcpt_txt}\n"
         f"\U0001F310 <b>IP Publica:</b> {ip_txt}\n"
         f"\U0001F3E2 <b>Ubicacion por IP:</b> {geo_txt}\n"
         f"\U0001F4E1 <b>Proveedor (ISP):</b> {isp_txt}\n"
@@ -497,13 +516,13 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
     <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
       <div style="background:#b91c1c;color:#fff;padding:20px 24px">
         <h2 style="margin:0;font-size:18px">&#128680; ALERTA DE SEGURIDAD &mdash; {BANK_NAME}</h2>
-        <p style="margin:6px 0 0;font-size:13px;opacity:.9">Se detecto acceso al servidor interno (HoneyToken) desde tu cuenta</p>
+        <p style="margin:6px 0 0;font-size:13px;opacity:.9">Se activo un senuelo (HoneyToken) en la Banca en Linea</p>
       </div>
       <div style="padding:24px;color:#1e293b">
         <table style="width:100%;border-collapse:collapse;font-size:14px">
           <tr><td style="padding:8px 0;color:#64748b;width:150px">Token</td><td style="padding:8px 0"><b>{token_txt}</b></td></tr>
           <tr><td style="padding:8px 0;color:#64748b">Canal</td><td style="padding:8px 0">{ch_txt}</td></tr>
-          <tr><td style="padding:8px 0;color:#64748b">Cuenta</td><td style="padding:8px 0">{rcpt_txt}</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Cuenta usada</td><td style="padding:8px 0">{rcpt_txt}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">IP publica</td><td style="padding:8px 0">{ip_txt}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">Ubicacion por IP</td><td style="padding:8px 0">{geo_txt}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">Proveedor (ISP)</td><td style="padding:8px 0">{isp_txt}</td></tr>
@@ -746,7 +765,7 @@ async def panel(_: None = Depends(_panel_auth)):
         lugar = ", ".join(x for x in (r.geo_city, r.geo_country) if x)
         fecha = (r.timestamp - datetime.timedelta(hours=5)).strftime("%Y-%m-%d %H:%M") if r.timestamp else ""
         trs.append(
-            f"<tr><td>{r.id}</td><td>{e(fecha)}</td><td><b>{e(r.honeytoken_id)}</b></td><td>{e(r.channel)}</td>"
+            f"<tr><td>{r.id}</td><td>{e(fecha)}</td><td><b>{e(r.honeytoken_id)}</b><br><small>cuenta: {e(r.alert_email)}</small></td><td>{e(r.channel)}</td>"
             f"<td>{e(r.ip_address)}</td><td>{e(lugar)}</td><td>{e(r.geo_isp)}</td>"
             f"<td>{e(r.device_model)}<br><small>{e(r.os_version)}</small></td><td>{mapa}</td>"
             f"<td>{_badge(r.telegram_status)}</td><td>{_badge(r.email_status)}</td></tr>"
