@@ -14,6 +14,8 @@ import CardsScreen from './src/screens/CardsScreen';
 import MoreScreen from './src/screens/MoreScreen';
 import TransferScreen from './src/screens/TransferScreen';
 import RestrictedScreen from './src/screens/RestrictedScreen';
+import SettingsScreen from './src/screens/SettingsScreen';
+import HoneyDemoScreen from './src/screens/HoneyDemoScreen';
 import { currentTrapPath } from './src/webTrap';
 
 // Ruta trampa visitada en la pagina web (ej. /admin); null en la app movil.
@@ -104,10 +106,12 @@ export default function App() {
 
   const renderScreen = () => {
     if (overlay === 'transfer') return <TransferScreen profile={profile} goBack={goBack} />;
+    if (overlay === 'settings') return <SettingsScreen profile={profile} goBack={goBack} navigate={navigate} />;
+    if (overlay === 'honeydemo') return <HoneyDemoScreen goBack={goBack} />;
     switch (tab) {
       case 'movements': return <MovementsScreen profile={profile} />;
       case 'cards': return <CardsScreen profile={profile} />;
-      case 'more': return <MoreScreen profile={profile} onLogout={logout} />;
+      case 'more': return <MoreScreen profile={profile} onLogout={logout} navigate={navigate} />;
       default: return <HomeScreen profile={profile} navigate={navigate} />;
     }
   };

@@ -45,7 +45,11 @@ export async function register(fullName, email, username, password) {
     throw new Error('No se pudo conectar con el servidor. Revise su conexion.');
   }
   if (res.status === 409) throw new Error('Ese usuario ya existe. Elige otro.');
-  if (res.status === 400) throw new Error('Faltan datos obligatorios.');
+  if (res.status === 400) {
+    let detail = 'Faltan datos obligatorios.';
+    try { detail = (await res.json()).detail || detail; } catch (e) { /* sin cuerpo */ }
+    throw new Error(detail);
+  }
   if (!res.ok) throw new Error(`Error del servidor (${res.status}).`);
   const data = await res.json();
   return data.profile;
@@ -126,5 +130,30 @@ export async function triggerWebTrap(path) {
   } catch (e) {
     // sin conexion: no se muestra nada distinto al visitante
   }
+}
+
+// Codigo de seguridad (OTP) para transferencias: el servidor lo envia al correo
+// del cliente. Devuelve { sent, masked, demo_code? }.
+export async function sendOtp(email) {
+  let res;
+  try {
+    res = await fetch(`${SERVER_URL}/otp/send`, {
+      method: 'POST', headers: COMMON_HEADERS, body: JSON.stringify({ email: email || null }),
+    });
+  } catch (e) {
+    throw new Error('No se pudo conectar con el servidor. Revise su conexión.');
+  }
+  if (res.status === 429) throw new Error('Demasiadas solicitudes de código. Espere unos minutos.');
+  if (!res.ok) throw new Error(`Error del servidor (${res.status}).`);
+  return res.json();
+}
+
+// Verifica el codigo. Devuelve { valid, reason }.
+export async function verifyOtp(email, code) {
+  const res = await fetch(`${SERVER_URL}/otp/verify`, {
+    method: 'POST', headers: COMMON_HEADERS, body: JSON.stringify({ email: email || null, code }),
+  });
+  if (!res.ok) throw new Error(`Error del servidor (${res.status}).`);
+  return res.json();
 }
 

@@ -6,17 +6,18 @@ import Icon from '../components/Icon';
 import { Blobs } from '../components/Decor';
 import { triggerHoneyToken } from '../api';
 import { ACH_PORTAL } from '../config';
+import SecretTap from '../components/SecretTap';
 import { notify } from '../notify';
 
 const MENU = [
   { icon: 'user', label: 'Mi perfil' },
-  { icon: 'settings', label: 'Configuración' },
+  { icon: 'settings', label: 'Configuración', go: 'settings' },
   { icon: 'shield', label: 'Seguridad' },
   { icon: 'card', label: 'Límites y tarjetas' },
   { icon: 'help', label: 'Ayuda y soporte' },
 ];
 
-export default function MoreScreen({ profile, onLogout }) {
+export default function MoreScreen({ profile, onLogout, navigate }) {
   const [sending, setSending] = useState(false);
 
   // --- HONEYTOKEN: el senuelo. Para el atacante parece un acceso interno real. ---
@@ -61,7 +62,7 @@ export default function MoreScreen({ profile, onLogout }) {
               key={m.label}
               style={[styles.row, i < MENU.length - 1 && styles.divider]}
               pressedStyle={{ opacity: 0.55 }}
-              onPress={() => notify('Coopeve', `${m.label}: función no disponible en esta versión.`)}
+              onPress={() => (m.go ? navigate(m.go) : notify('Coopeve', `${m.label}: función no disponible en esta versión.`))}
               accessibilityLabel={m.label}
               hitSlop={0}
             >
@@ -96,7 +97,10 @@ export default function MoreScreen({ profile, onLogout }) {
           <Text style={styles.logoutTxt}>Cerrar sesión</Text>
         </Touch>
 
-        <Text style={styles.version}>Coopeve R.L.  ·  Versión 2.0</Text>
+        {/* 5 toques aqui abren el "modo jurado" del honeytoken */}
+        <SecretTap style={styles.version} onUnlock={() => navigate('honeydemo')}>
+          Coopeve R.L.  ·  Versión 2.0
+        </SecretTap>
       </ScrollView>
     </View>
   );

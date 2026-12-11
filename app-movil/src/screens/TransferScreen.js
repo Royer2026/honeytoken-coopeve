@@ -9,6 +9,7 @@ import { FadeIn, PopIn } from '../components/Motion';
 import { Blobs } from '../components/Decor';
 import { formatMoney, receiptStamp, refNumber } from '../utils';
 import { notify } from '../notify';
+import { sendOtp, verifyOtp } from '../api';
 
 const BENEFICIARIES = [
   { id: 'b1', name: 'Maria Gonzalez', acc: '04-01-0000-884521' },
@@ -25,6 +26,24 @@ export default function TransferScreen({ profile, goBack }) {
   const [step, setStep] = useState('form'); // form | review | processing | done
   const [receipt, setReceipt] = useState(null);
   const [otp, setOtp] = useState('');
+  const [otpInfo, setOtpInfo] = useState(null);   // { sent, masked, demo_code } del servidor
+  const [otpState, setOtpState] = useState('idle'); // idle | sending | ready | error
+  const [checking, setChecking] = useState(false);
+
+  // Pide al servidor un codigo nuevo y lo envia al correo registrado del cliente.
+  const requestOtp = async () => {
+    setOtpState('sending');
+    setOtp('');
+    try {
+      const info = await sendOtp(profile.email);
+      setOtpInfo(info);
+      setOtpState('ready');
+    } catch (e) {
+      setOtpInfo(null);
+      setOtpState('error');
+      notify('Código de seguridad', e.message);
+    }
+  };
 
   const amountNum = parseFloat(amount) || 0;
 
@@ -42,12 +61,30 @@ export default function TransferScreen({ profile, goBack }) {
       return;
     }
     setStep('review');
+    requestOtp();
   };
 
-  const confirm = () => {
-    // Segundo factor simulado: cualquier codigo de 6 digitos es aceptado.
+  const confirm = async () => {
     if (!/^\d{6}$/.test(otp)) {
-      notify('Código requerido', 'Ingrese el código de 6 dígitos que enviamos por SMS a su celular.');
+      notify('Código requerido', 'Ingrese el código de 6 dígitos que enviamos a su correo.');
+      return;
+    }
+    setChecking(true);
+    let result;
+    try {
+      result = await verifyOtp(profile.email, otp);
+    } catch (e) {
+      setChecking(false);
+      notify('Código de seguridad', 'No se pudo verificar el código. Intente de nuevo.');
+      return;
+    }
+    setChecking(false);
+    if (!result.valid) {
+      const msg = {
+        expired: 'El código venció o ya fue usado. Pulse "Reenviar código" para recibir uno nuevo.',
+        blocked: 'Demasiados intentos fallidos. Solicite un código nuevo.',
+      }[result.reason] || 'El código es incorrecto. Revise el correo e intente de nuevo.';
+      notify('Código inválido', msg);
       return;
     }
     setStep('processing');
@@ -129,7 +166,31 @@ export default function TransferScreen({ profile, goBack }) {
             {/* Codigo de seguridad (OTP) simulado */}
             <View style={styles.otpBox}>
               <Text style={styles.otpTitle}>Código de seguridad</Text>
-              <Text style={styles.otpSub}>Enviamos un código de 6 dígitos por SMS a su celular terminado en **48.</Text>
+              {otpState === 'sending' && (
+                <View style={styles.otpRow}>
+                  <ActivityIndicator color={colors.primary} size="small" />
+                  <Text style={[styles.otpSub, { marginTop: 0, marginLeft: 8 }]}>Enviando código a su correo…</Text>
+                </View>
+              )}
+              {otpState === 'ready' && otpInfo?.sent && (
+                <Text style={styles.otpSub}>
+                  Enviamos un código de 6 dígitos a {otpInfo.masked}. Vence en 5 minutos. Revise también la carpeta de spam.
+                </Text>
+              )}
+              {otpState === 'ready' && !otpInfo?.sent && otpInfo?.demo_code && (
+                <View style={styles.demoBox}>
+                  <Text style={styles.demoTxt}>
+                    {otpInfo.masked
+                      ? `No pudimos enviar el correo a ${otpInfo.masked}.`
+                      : 'Esta cuenta no tiene un correo registrado.'}
+                    {' '}Código de demostración:
+                  </Text>
+                  <Text style={styles.demoCode} selectable>{otpInfo.demo_code}</Text>
+                </View>
+              )}
+              {otpState === 'error' && (
+                <Text style={[styles.otpSub, { color: colors.red }]}>No se pudo enviar el código. Pulse "Reenviar código".</Text>
+              )}
               <TextInput
                 style={styles.otpInput}
                 value={otp}
@@ -147,7 +208,7 @@ export default function TransferScreen({ profile, goBack }) {
                 accessibilityRole="link"
                 style={styles.resend}
                 disabled={busy}
-                onPress={() => notify('Coopeve', 'Le enviamos un nuevo código por SMS.')}
+                onPress={requestOtp}
               >
                 <Text style={styles.resendTxt}>Reenviar código</Text>
               </Touch>
@@ -159,11 +220,11 @@ export default function TransferScreen({ profile, goBack }) {
               style={[styles.button, busy && { opacity: 0.8 }]}
               pressedStyle={{ backgroundColor: colors.primaryDark }}
               onPress={confirm}
-              disabled={busy}
-              accessibilityState={{ busy }}
+              disabled={busy || checking || otpState === 'sending'}
+              accessibilityState={{ busy: busy || checking }}
               hitSlop={0}
             >
-              {busy
+              {busy || checking
                 ? <ActivityIndicator color="#fff" />
                 : <Text style={styles.buttonText}>Confirmar transferencia</Text>}
             </Touch>
@@ -320,6 +381,10 @@ const styles = StyleSheet.create({
     marginTop: 10, paddingVertical: 12, fontSize: 24, letterSpacing: 10, textAlign: 'center',
     color: colors.text, fontWeight: '700',
   },
+  otpRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6 },
+  demoBox: { backgroundColor: '#fef3c7', borderRadius: 10, padding: 10, marginTop: 8 },
+  demoTxt: { fontSize: 12, color: '#78350f', lineHeight: 17 },
+  demoCode: { fontSize: 22, fontWeight: '800', color: '#78350f', letterSpacing: 6, marginTop: 4, textAlign: 'center' },
   resend: { alignSelf: 'center', minHeight: touchMin, justifyContent: 'center' },
   resendTxt: { color: colors.primary, fontWeight: '700', fontSize: 13 },
   // receipt rows

@@ -11,6 +11,8 @@ import copy
 import html
 import time
 import secrets
+import hashlib
+import re
 import threading
 from collections import defaultdict, deque
 
@@ -585,12 +587,46 @@ async def root():
     return {"status": "online", "message": f"Servidor de HoneyToken {BANK_NAME} activo"}
 
 
+# ---------------------------------------------------------------------------
+# Contrasenas: reglas tipo banca y guardado con hash (nunca en texto plano)
+# ---------------------------------------------------------------------------
+def password_problems(pw: str) -> list:
+    faltan = []
+    if len(pw or "") < 8:
+        faltan.append("mínimo 8 caracteres")
+    if not re.search(r"[A-Z]", pw or ""):
+        faltan.append("una letra mayúscula")
+    if not re.search(r"[^A-Za-z0-9]", pw or ""):
+        faltan.append("un carácter especial (!@#$%...)")
+    return faltan
+
+
+def hash_password(pw: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), 200_000).hex()
+    return f"pbkdf2${salt}${dk}"
+
+
+def check_password(pw: str, stored: str) -> bool:
+    if stored and stored.startswith("pbkdf2$"):
+        _, salt, dk = stored.split("$", 2)
+        calc = hashlib.pbkdf2_hmac("sha256", (pw or "").encode(), salt.encode(), 200_000).hex()
+        return secrets.compare_digest(calc, dk)
+    # Usuarios antiguos guardados antes del hash
+    return bool(stored) and secrets.compare_digest(stored, pw or "")
+
+
 @app.post("/register")
 async def register(data: RegisterData):
     username = data.username.strip().lower()
     if not username or not data.password or not data.email:
         raise HTTPException(status_code=400, detail="Faltan datos obligatorios.")
-    if username in DEMO_USERS:
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", data.email.strip()):
+        raise HTTPException(status_code=400, detail="Correo electrónico inválido.")
+    faltan = password_problems(data.password)
+    if faltan:
+        raise HTTPException(status_code=400, detail="La contraseña debe tener: " + ", ".join(faltan) + ".")
+    if username in DEMO_USERS or username in HONEY_USERS:
         raise HTTPException(status_code=409, detail="Ese usuario ya existe.")
     db = SessionLocal()
     try:
@@ -600,7 +636,7 @@ async def register(data: RegisterData):
         db.add(User(
             username=username,
             email=data.email.strip(),
-            password=data.password,
+            password=hash_password(data.password),
             full_name=data.full_name.strip(),
         ))
         db.commit()
@@ -631,7 +667,7 @@ async def login(creds: LoginData, request: Request, background_tasks: Background
         user = db.query(User).filter(User.username == username).first()
     finally:
         db.close()
-    if user and user.password == creds.password:
+    if user and check_password(creds.password, user.password):
         return {"status": "success", "profile": build_profile(user.full_name, user.email)}
 
     raise HTTPException(status_code=401, detail="Usuario o contrasena incorrectos")
@@ -647,6 +683,104 @@ async def trigger_alert(alert: AlertData, request: Request, background_tasks: Ba
     else:
         print(f"[Alerta] Descartada por limite: {public_ip} / {alert.honeytoken_id}")
     return {"status": "success", "message": "Senuelo activado", "redirect": "senuelo_exito"}
+
+
+
+# ---------------------------------------------------------------------------
+# Codigo de seguridad (OTP) para transferencias, enviado al correo del cliente
+# ---------------------------------------------------------------------------
+# Si el correo no se puede enviar (Brevo sin configurar, cuenta demo sin correo),
+# y OTP_DEMO_FALLBACK no es "0", se devuelve el codigo para mostrarlo en pantalla:
+# asi los jueces siempre pueden completar una transferencia de prueba.
+OTP_TTL = 300
+OTP_DEMO_FALLBACK = os.getenv("OTP_DEMO_FALLBACK", "1") != "0"
+_otp_lock = threading.Lock()
+_otp_codes = {}                 # email -> {"code", "exp", "tries"}
+_otp_sends = defaultdict(deque)  # clave (email o ip) -> marcas de tiempo
+
+
+class OtpSend(BaseModel):
+    email: Optional[str] = Field(default=None, max_length=120)
+
+
+class OtpVerify(BaseModel):
+    email: Optional[str] = Field(default=None, max_length=120)
+    code: str = Field(max_length=10)
+
+
+def _otp_key(email):
+    return (email or "").strip().lower() or "sin-correo"
+
+
+def _mask(email):
+    if not email or "@" not in email:
+        return ""
+    user, dom = email.split("@", 1)
+    return (user[:1] + "***" + user[-1:] if len(user) > 2 else user[:1] + "***") + "@" + dom
+
+
+def _otp_allowed(limits: dict) -> bool:
+    """limits = {clave: maximo en 10 minutos}. Ej.: 5 por correo, 20 por red (IP),
+    para que varios jueces en el mismo Wi-Fi puedan probar sin bloquearse."""
+    now = time.time()
+    with _otp_lock:
+        for k, maximo in limits.items():
+            q = _otp_sends[k]
+            while q and now - q[0] > 600:
+                q.popleft()
+            if len(q) >= maximo:
+                return False
+        for k in limits:
+            _otp_sends[k].append(now)
+    return True
+
+
+@app.post("/otp/send")
+async def otp_send(body: OtpSend, request: Request):
+    email = (body.email or "").strip()
+    key = _otp_key(email)
+    if not _otp_allowed({"e:" + key: 5, "ip:" + client_ip(request): 20}):
+        raise HTTPException(status_code=429, detail="Demasiadas solicitudes de código. Espere unos minutos.")
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    with _otp_lock:
+        _otp_codes[key] = {"code": code, "exp": time.time() + OTP_TTL, "tries": 0}
+
+    sent = False
+    if "@" in email:
+        html_body = f"""
+        <div style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
+          <div style="background:#0e7a3a;color:#fff;padding:18px 22px"><b style="font-size:18px">{html.escape(BANK_NAME)}</b> &middot; Banca en L&iacute;nea</div>
+          <div style="padding:22px;color:#0f172a">
+            <p>Su c&oacute;digo de seguridad para autorizar la transferencia es:</p>
+            <p style="font-size:32px;font-weight:bold;letter-spacing:8px;margin:10px 0">{code}</p>
+            <p style="color:#475569;font-size:13px">Vence en 5 minutos. Nunca comparta este c&oacute;digo.
+            Si usted no solicit&oacute; esta operaci&oacute;n, ignore este mensaje.</p>
+          </div>
+        </div>"""
+        result = _send_email(email, f"[{BANK_NAME}] Su código de seguridad: {code}", html_body)
+        sent = result.startswith("ok")
+    resp = {"sent": sent, "masked": _mask(email), "ttl": OTP_TTL}
+    if not sent and OTP_DEMO_FALLBACK:
+        resp["demo_code"] = code
+    return resp
+
+
+@app.post("/otp/verify")
+async def otp_verify(body: OtpVerify):
+    key = _otp_key(body.email)
+    with _otp_lock:
+        item = _otp_codes.get(key)
+        if not item or time.time() > item["exp"]:
+            _otp_codes.pop(key, None)
+            return {"valid": False, "reason": "expired"}
+        item["tries"] += 1
+        if item["tries"] > 5:
+            _otp_codes.pop(key, None)
+            return {"valid": False, "reason": "blocked"}
+        ok = secrets.compare_digest(item["code"], (body.code or "").strip())
+        if ok:
+            _otp_codes.pop(key, None)
+    return {"valid": ok, "reason": None if ok else "wrong"}
 
 
 # ---------------------------------------------------------------------------
@@ -752,6 +886,8 @@ async def panel(_: None = Depends(_panel_auth)):
     try:
         rows = db.query(AlertRecord).order_by(AlertRecord.id.desc()).limit(200).all()
         total = db.query(AlertRecord).count()
+        from sqlalchemy import func
+        por_token = dict(db.query(AlertRecord.honeytoken_id, func.count(AlertRecord.id)).group_by(AlertRecord.honeytoken_id).all())
     finally:
         db.close()
     e = lambda v: html.escape(str(v)) if v not in (None, "") else "&mdash;"
@@ -771,6 +907,18 @@ async def panel(_: None = Depends(_panel_auth)):
             f"<td>{_badge(r.telegram_status)}</td><td>{_badge(r.email_status)}</td></tr>"
         )
     body = "".join(trs) or '<tr><td colspan="11" style="text-align:center;padding:30px">Sin alertas todavia.</td></tr>'
+    def cuenta(prefijo):
+        return sum(n for t, n in por_token.items() if (t or "").startswith(prefijo))
+    decoys = [
+        ("Botón ACH (app)", "Más → Servicios empresariales → Acceso a Servidor de Pruebas ACH. Captura IP, GPS y dispositivo.", cuenta("Acceso_Servidor_ACH")),
+        ("Credenciales trampa", "Usuarios " + ", ".join(sorted(HONEY_USERS)) + " (soporte.ach está 'olvidado' en el código de la página).", cuenta("Credencial_Trampa")),
+        ("Rutas trampa del servidor", ", ".join(TRAP_PATHS) + " (anunciadas en robots.txt).", cuenta("Ruta_Trampa:")),
+        ("Rutas trampa de la página", "/admin, /backup, /ach-interno, /intranet, /wp-admin... en coopeve-web.", cuenta("Ruta_Trampa_Web")),
+    ]
+    decoy_html = "".join(
+        f"<div class='decoy'><span class='on'>&#9679; ACTIVO</span><b>{html.escape(n)}</b>"
+        f"<div class='d'>{html.escape(d)}</div><div class='n'>{c} activaciones</div></div>"
+        for n, d, c in decoys)
     diag = "".join(f"<li>{'&#9989;' if ok else '&#10060;'} {html.escape(txt)}</li>" for ok, txt in config_report())
     return f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
@@ -788,12 +936,18 @@ a{{color:#0e7a3a}}
 .diag{{background:#fff;border-radius:12px;margin:0 28px 20px;padding:14px 20px;box-shadow:0 2px 6px rgba(0,0,0,.06);font-size:14px}}
 .diag ul{{margin:8px 0 12px;padding-left:4px;list-style:none}} .diag li{{margin:4px 0}}
 .btn{{display:inline-block;background:#0e7a3a;color:#fff;text-decoration:none;padding:8px 14px;border-radius:8px}}
-.ok{{color:#15803d;font-weight:600}} .bad{{color:#b91c1c;font-size:12px}}
+.ok{{color:#15803d;font-weight:600}}
+.sec{{margin:4px 28px 10px;font-size:16px}}
+.decoys{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;padding:0 28px 20px}}
+.decoy{{background:#fff;border-radius:12px;padding:14px 16px;box-shadow:0 2px 6px rgba(0,0,0,.06);border-left:5px solid #16a34a}}
+.decoy b{{display:block;margin-top:4px}} .decoy .d{{font-size:12px;color:#475569;margin-top:4px}}
+.decoy .n{{font-size:13px;font-weight:700;color:#0e7a3a;margin-top:8px}} .on{{font-size:11px;font-weight:800;color:#16a34a}} .bad{{color:#b91c1c;font-size:12px}}
 </style></head><body>
 <header><h1>&#128737;&#65039; Panel de alertas &mdash; {html.escape(BANK_NAME)}</h1>
 <div style="opacity:.85;font-size:13px;margin-top:4px">Ultimas 200 activaciones del honeytoken (hora de Panama)</div></header>
 <div class="kpis"><div class="kpi">Total<b>{total}</b></div><div class="kpi">Hoy<b>{hoy_n}</b></div>
 <div class="kpi">Con GPS<b>{con_gps}</b></div></div>
+<h2 class="sec">Señuelos (honeytokens)</h2><div class="decoys">{decoy_html}</div>
 <div class="diag"><b>Estado de las notificaciones</b><ul>{diag}</ul>
 <a class="btn" href="/panel/prueba-correo">Enviar correo de prueba</a></div>
 <div class="wrap"><table><tr><th>#</th><th>Fecha</th><th>Senuelo</th><th>Canal</th><th>IP</th><th>Ubicacion</th>
