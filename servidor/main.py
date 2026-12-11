@@ -41,6 +41,10 @@ DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./alerts.db")
 # necesita "postgresql://".
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = "postgresql://" + DATABASE_URL[len("postgres://"):]
+# Driver explicito: SQLAlchemy 2.1+ usa "psycopg" (v3) por defecto y
+# requirements.txt instala psycopg2-binary. Sin esto el servidor no arranca.
+if DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = "postgresql+psycopg2://" + DATABASE_URL[len("postgresql://"):]
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
 # Panel web de alertas (/panel). Si no hay contrasena configurada, el panel
@@ -67,11 +71,24 @@ BREVO_API_KEY = os.getenv("BREVO_API_KEY")
 # ---------------------------------------------------------------------------
 # Base de datos: SQLite en local, PostgreSQL en Render (permanente)
 # ---------------------------------------------------------------------------
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False} if IS_SQLITE else {},
-    pool_pre_ping=True,
-)
+def _make_engine(url):
+    sqlite = url.startswith("sqlite")
+    return create_engine(
+        url,
+        connect_args={"check_same_thread": False} if sqlite else {},
+        pool_pre_ping=True,
+    )
+
+
+DB_FALLBACK_URL = "sqlite:///./alerts.db"
+DB_NOTE = ""   # se llena si hubo que usar la base de respaldo
+try:
+    engine = _make_engine(DATABASE_URL)
+except Exception as e:   # p. ej. falta el driver de PostgreSQL
+    print(f"[DB] No se pudo preparar {DATABASE_URL.split(':')[0]}: {e}. Uso SQLite de respaldo.")
+    DB_NOTE = f"PostgreSQL no disponible ({type(e).__name__}); usando SQLite temporal"
+    DATABASE_URL, IS_SQLITE = DB_FALLBACK_URL, True
+    engine = _make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -112,6 +129,15 @@ class User(Base):
 
 
 
+def _use_sqlite_fallback(err):
+    global engine, DATABASE_URL, IS_SQLITE, DB_NOTE
+    print(f"[DB] PostgreSQL no responde: {err}. Uso SQLite de respaldo.")
+    DB_NOTE = f"PostgreSQL no responde ({type(err).__name__}); usando SQLite temporal"
+    DATABASE_URL, IS_SQLITE = DB_FALLBACK_URL, True
+    engine = _make_engine(DATABASE_URL)
+    SessionLocal.configure(bind=engine)
+
+
 def _create_tables_with_retry(intentos: int = 10, espera: float = 3.0):
     """Crea las tablas; si la base aun no acepta conexiones (p. ej. PostgreSQL
     de Render recien creado), reintenta unos segundos en vez de caerse."""
@@ -121,7 +147,13 @@ def _create_tables_with_retry(intentos: int = 10, espera: float = 3.0):
             return
         except Exception as e:
             if i == intentos:
-                raise
+                if IS_SQLITE:
+                    raise
+                # No tumbar el servidor (ni el despliegue) por la base: las
+                # alertas por Telegram/correo siguen funcionando con SQLite.
+                _use_sqlite_fallback(e)
+                Base.metadata.create_all(bind=engine)
+                return
             print(f"[DB] Base no disponible (intento {i}/{intentos}): {e}; reintento en {espera}s")
             time.sleep(espera)
 
@@ -856,6 +888,7 @@ def config_report():
         out.append((brevo_fmt, "BREVO_API_KEY " + ("con formato correcto (xkeysib-...)" if brevo_fmt else "INVALIDA: debe empezar con xkeysib-")))
     else:
         out.append((False, "BREVO_API_KEY no configurada (en Render el SMTP de Gmail esta bloqueado: hace falta Brevo)"))
+    out.append((not DB_NOTE, "Base de datos: " + (DB_NOTE or ("SQLite local" if IS_SQLITE else "PostgreSQL permanente"))))
     out.append((bool(SMTP_USER and SMTP_PASSWORD), "SMTP de respaldo (Gmail) " + ("configurado" if SMTP_USER and SMTP_PASSWORD else "no configurado")))
     return out
 
