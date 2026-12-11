@@ -6,13 +6,14 @@ export const colors = {
   bg: '#eef4f0',            // fondo blanco verdoso muy suave
   card: '#ffffff',
   text: '#0f172a',
-  muted: '#64748b',
+  muted: '#475569',        // gris de texto secundario (contraste >= 4.5:1 sobre fondo y tarjetas)
+  placeholder: '#64748b',  // texto de ayuda en campos (antes #94a3b8, contraste insuficiente)
   border: '#e2e8f0',
   // Tonos suaves derivados del verde (textos y cajas sobre el primary)
-  onPrimarySoft: '#bfe3cc', // subtitulos claros sobre fondo verde
-  onPrimaryFaint: '#8fd0a6',// textos pequenos sobre fondo verde
+  onPrimarySoft: '#e3f5ea', // subtitulos claros sobre fondo verde (contraste 4.8:1)
+  onPrimaryFaint: '#d6efdf',// textos pequenos sobre fondo verde
   softTint: '#e3f5ea',      // cajas/iconos con tinte verde claro
-  green: '#16a34a',
+  green: '#15803d',         // verde de montos positivos (antes #16a34a: 3.3:1, ahora 5:1)
   greenSoft: '#dcfce7',
   red: '#dc2626',
   redSoft: '#fee2e2',
@@ -36,3 +37,9 @@ export const shadowSoft = {
   shadowRadius: 6,
   elevation: 2,
 };
+
+// Tamanos de icono consistentes (design tokens)
+export const iconSize = { sm: 16, md: 20, lg: 24 };
+
+// Area tactil minima recomendada (44pt iOS / 48dp Android)
+export const touchMin = 44;

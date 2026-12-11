@@ -1,6 +1,10 @@
-import React, { useState } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, StatusBar } from 'react-native';
-import { colors } from './src/theme';
+import React, { useEffect, useRef, useState } from 'react';
+import { StyleSheet, Text, View, StatusBar, Platform } from 'react-native';
+import { colors, touchMin } from './src/theme';
+import Touch from './src/components/Touch';
+import Icon from './src/components/Icon';
+import { FadeIn } from './src/components/Motion';
+import { notify } from './src/notify';
 
 import LoginScreen from './src/screens/LoginScreen';
 import RegisterScreen from './src/screens/RegisterScreen';
@@ -10,11 +14,14 @@ import CardsScreen from './src/screens/CardsScreen';
 import MoreScreen from './src/screens/MoreScreen';
 import TransferScreen from './src/screens/TransferScreen';
 
+// Cierre de sesion automatico por inactividad (como en la banca real).
+const IDLE_MS = 5 * 60 * 1000;
+
 const TABS = [
-  { id: 'home', label: 'Inicio', icon: '🏠' },
-  { id: 'movements', label: 'Movimientos', icon: '📋' },
-  { id: 'cards', label: 'Tarjetas', icon: '💳' },
-  { id: 'more', label: 'Mas', icon: '☰' },
+  { id: 'home', label: 'Inicio', icon: 'home' },
+  { id: 'movements', label: 'Movimientos', icon: 'list' },
+  { id: 'cards', label: 'Tarjetas', icon: 'card' },
+  { id: 'more', label: 'Más', icon: 'menu' },
 ];
 
 export default function App() {
@@ -40,9 +47,30 @@ export default function App() {
     setOverlay(null);
   };
 
+  // --- Inactividad: cualquier toque, tecla o movimiento reinicia el reloj ---
+  const lastActive = useRef(Date.now());
+  const markActive = () => { lastActive.current = Date.now(); };
+  useEffect(() => {
+    if (!profile) return undefined;
+    markActive();
+    const id = setInterval(() => {
+      if (Date.now() - lastActive.current > IDLE_MS) {
+        logout();
+        notify('Sesión cerrada', 'Por su seguridad, la sesión se cerró tras 5 minutos de inactividad.');
+      }
+    }, 15000);
+    const events = ['keydown', 'mousemove', 'wheel', 'touchstart'];
+    const web = Platform.OS === 'web' && typeof window !== 'undefined';
+    if (web) events.forEach((ev) => window.addEventListener(ev, markActive, { passive: true }));
+    return () => {
+      clearInterval(id);
+      if (web) events.forEach((ev) => window.removeEventListener(ev, markActive));
+    };
+  }, [profile]);
+
   if (!profile) {
     return (
-      <>
+      <WebFrame bg={colors.primary}>
         <StatusBar barStyle="light-content" />
         {authScreen === 'register' ? (
           <RegisterScreen
@@ -55,7 +83,7 @@ export default function App() {
             onGoRegister={() => setAuthScreen('register')}
           />
         )}
-      </>
+      </WebFrame>
     );
   }
 
@@ -70,35 +98,70 @@ export default function App() {
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+    <WebFrame bg={colors.bg}>
+      <View style={{ flex: 1 }} onStartShouldSetResponderCapture={() => { markActive(); return false; }}>
       <StatusBar barStyle="light-content" />
-      <View style={{ flex: 1 }}>{renderScreen()}</View>
+      {/* Cada cambio de pestana entra con un fundido corto */}
+      <FadeIn key={overlay || tab} style={{ flex: 1 }} offset={8} duration={240}>
+        {renderScreen()}
+      </FadeIn>
 
       {/* Barra de navegacion inferior (oculta en pantallas superpuestas) */}
       {!overlay && (
-        <View style={styles.tabBar}>
+        <View style={styles.tabBar} accessibilityRole="tablist">
           {TABS.map((t) => {
             const active = tab === t.id;
             return (
-              <TouchableOpacity key={t.id} style={styles.tabItem} onPress={() => navigate(t.id)}>
-                <Text style={[styles.tabIcon, active && { opacity: 1 }]}>{t.icon}</Text>
+              <Touch
+                key={t.id}
+                style={styles.tabItem}
+                onPress={() => navigate(t.id)}
+                accessibilityRole="tab"
+                accessibilityLabel={t.label}
+                accessibilityState={{ selected: active }}
+                hitSlop={0}
+              >
+                <View style={[styles.tabPill, active && styles.tabPillActive]}>
+                  <Icon name={t.icon} color={active ? colors.primary : colors.muted} />
+                </View>
                 <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>{t.label}</Text>
-              </TouchableOpacity>
+              </Touch>
             );
           })}
         </View>
       )}
+      </View>
+    </WebFrame>
+  );
+}
+
+// En navegador de escritorio la app se muestra en una columna centrada del
+// ancho de un telefono, en lugar de estirarse a toda la pantalla.
+function WebFrame({ bg, children }) {
+  if (Platform.OS !== 'web') {
+    return <View style={{ flex: 1, backgroundColor: bg }}>{children}</View>;
+  }
+  return (
+    <View style={styles.webOuter}>
+      <View style={[styles.webInner, { backgroundColor: bg }]}>{children}</View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   tabBar: {
-    flexDirection: 'row', backgroundColor: '#fff', borderTopWidth: 1,
-    borderTopColor: colors.border, paddingBottom: 22, paddingTop: 10,
+    flexDirection: 'row', backgroundColor: '#fff', paddingBottom: 22, paddingTop: 10,
+    borderTopLeftRadius: 22, borderTopRightRadius: 22, marginTop: -22,
+    shadowColor: '#0f172a', shadowOpacity: 0.10, shadowRadius: 16, shadowOffset: { width: 0, height: -4 }, elevation: 12,
   },
-  tabItem: { flex: 1, alignItems: 'center' },
-  tabIcon: { fontSize: 20, opacity: 0.45 },
-  tabLabel: { fontSize: 11, color: colors.muted, marginTop: 3 },
-  tabLabelActive: { color: colors.primary, fontWeight: '600' },
+  tabItem: { flex: 1, alignItems: 'center', minHeight: touchMin + 4, justifyContent: 'center' },
+  tabPill: { paddingHorizontal: 16, paddingVertical: 2, borderRadius: 14 },
+  tabPillActive: { backgroundColor: colors.softTint },
+  tabLabel: { fontSize: 12, color: colors.muted, marginTop: 3 },
+  tabLabelActive: { color: colors.primary, fontWeight: '700' },
+  webOuter: { flex: 1, backgroundColor: '#dfe9e3', alignItems: 'center' },
+  webInner: {
+    flex: 1, width: '100%', maxWidth: 480, overflow: 'hidden',
+    shadowColor: '#0f172a', shadowOpacity: 0.12, shadowRadius: 24, shadowOffset: { width: 0, height: 0 },
+  },
 });

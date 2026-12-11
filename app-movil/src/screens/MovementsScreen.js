@@ -1,6 +1,9 @@
 import React, { useState, useMemo } from 'react';
-import { StyleSheet, Text, View, ScrollView, TextInput, TouchableOpacity } from 'react-native';
-import { colors, shadow, shadowSoft } from '../theme';
+import { StyleSheet, Text, View, ScrollView, TextInput, RefreshControl } from 'react-native';
+import { colors, shadow, shadowSoft, touchMin } from '../theme';
+import Touch from '../components/Touch';
+import Icon from '../components/Icon';
+import { Blobs } from '../components/Decor';
 import { formatMoney, relativeDate, dateGroup } from '../utils';
 
 const FILTERS = [
@@ -14,6 +17,13 @@ const GROUP_ORDER = ['Hoy', 'Ayer', 'Esta semana', 'Este mes', 'Anteriores'];
 export default function MovementsScreen({ profile }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
+
+  // Deslizar hacia abajo para actualizar (simulado: los datos ya estan al dia).
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = () => {
+    setRefreshing(true);
+    setTimeout(() => setRefreshing(false), 1200);
+  };
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -34,37 +44,50 @@ export default function MovementsScreen({ profile }) {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={styles.header}>
+        <Blobs variant="header" />
         <Text style={styles.title}>Movimientos</Text>
         <Text style={styles.sub}>{profile.accounts[0].type}</Text>
 
         <View style={styles.searchBox}>
-          <Text style={styles.searchIcon}>🔍</Text>
+          <Icon name="search" size={18} color={colors.muted} style={{ marginRight: 8 }} />
           <TextInput
             style={styles.searchInput}
             placeholder="Buscar movimiento"
-            placeholderTextColor="#94a3b8"
+            placeholderTextColor={colors.placeholder}
             value={query}
             onChangeText={setQuery}
+            accessibilityLabel="Buscar movimiento"
+            returnKeyType="search"
           />
           {query.length > 0 && (
-            <TouchableOpacity onPress={() => setQuery('')}><Text style={styles.clear}>✕</Text></TouchableOpacity>
+            <Touch onPress={() => setQuery('')} style={styles.clearBtn} accessibilityLabel="Borrar búsqueda" hitSlop={0}>
+              <Icon name="close" size={14} color={colors.muted} />
+            </Touch>
           )}
         </View>
       </View>
 
-      <View style={styles.filterRow}>
+      <View style={styles.filterRow} accessibilityRole="radiogroup">
         {FILTERS.map((f) => (
-          <TouchableOpacity
+          <Touch
             key={f.id}
             style={[styles.chip, filter === f.id && styles.chipOn]}
             onPress={() => setFilter(f.id)}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: filter === f.id }}
+            accessibilityLabel={`Filtrar: ${f.label}`}
+            pressedStyle={{ opacity: 0.8 }}
+            hitSlop={{ top: 4, bottom: 4 }}
           >
             <Text style={[styles.chipTxt, filter === f.id && styles.chipTxtOn]}>{f.label}</Text>
-          </TouchableOpacity>
+          </Touch>
         ))}
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 30 }}>
+      <ScrollView
+        contentContainerStyle={{ padding: 16, paddingBottom: 56 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.primary]} tintColor={colors.primary} />}
+      >
         {groups.length === 0 && (
           <Text style={styles.empty}>No se encontraron movimientos.</Text>
         )}
@@ -75,7 +98,7 @@ export default function MovementsScreen({ profile }) {
               {group.items.map((m, i) => (
                 <View key={m.id} style={[styles.row, i < group.items.length - 1 && styles.divider]}>
                   <View style={[styles.icon, { backgroundColor: m.amount < 0 ? colors.redSoft : colors.greenSoft }]}>
-                    <Text>{m.amount < 0 ? '↓' : '↑'}</Text>
+                    <Icon name={m.amount < 0 ? 'arrowDown' : 'arrowUp'} size={16} color={m.amount < 0 ? colors.red : colors.green} />
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.desc}>{m.desc}</Text>
@@ -95,19 +118,18 @@ export default function MovementsScreen({ profile }) {
 }
 
 const styles = StyleSheet.create({
-  header: { backgroundColor: colors.primary, paddingTop: 54, paddingHorizontal: 20, paddingBottom: 18 },
-  title: { color: '#fff', fontSize: 22, fontWeight: 'bold' },
+  header: { backgroundColor: colors.primary, overflow: 'hidden', borderBottomLeftRadius: 24, borderBottomRightRadius: 24, paddingTop: 54, paddingHorizontal: 20, paddingBottom: 18 },
+  title: { color: '#fff', fontSize: 26, fontWeight: '800' },
   sub: { color: colors.onPrimarySoft, fontSize: 13, marginTop: 2 },
   searchBox: {
     flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff',
     borderRadius: 12, paddingHorizontal: 12, marginTop: 14, ...shadow,
   },
-  searchIcon: { fontSize: 15, marginRight: 8 },
-  searchInput: { flex: 1, paddingVertical: 12, fontSize: 14, color: colors.text },
-  clear: { color: colors.muted, fontSize: 14, padding: 4 },
+  searchInput: { flex: 1, paddingVertical: 12, fontSize: 15, color: colors.text, minHeight: touchMin },
+  clearBtn: { width: touchMin, height: touchMin, alignItems: 'center', justifyContent: 'center', marginRight: -10 },
   filterRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 14, gap: 8 },
   chip: {
-    paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20,
+    paddingHorizontal: 18, minHeight: 38, justifyContent: 'center', borderRadius: 20,
     backgroundColor: colors.chip, borderWidth: 1, borderColor: colors.border,
   },
   chipOn: { backgroundColor: colors.primary, borderColor: colors.primary },

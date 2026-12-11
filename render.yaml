@@ -29,6 +29,20 @@ services:
         value: "587"
       - key: BANK_NAME
         value: Coopeve
+      # Base de datos permanente (PostgreSQL de Render): las alertas ya no se
+      # borran cuando Render reinicia o redespliega el servidor.
+      - key: DATABASE_URL
+        fromDatabase:
+          name: coopeve-db
+          property: connectionString
+      # Panel de alertas en /panel (usuario + contrasena que tu eliges)
+      - key: PANEL_USER
+        value: seguridad
+      - key: PANEL_PASSWORD
+        sync: false
+      # Usuarios trampa: cualquier login con ellos dispara una alerta
+      - key: HONEY_USERS
+        value: soporte.ach,admin.ach
 
   # --- Sitio web estatico (la app como pagina web) ---
   - type: web
@@ -42,3 +56,9 @@ services:
       - type: rewrite
         source: /*
         destination: /index.html
+
+databases:
+  - name: coopeve-db
+    plan: free
+    databaseName: coopeve
+    user: coopeve

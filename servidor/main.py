@@ -1,11 +1,18 @@
-from fastapi import FastAPI, Request, BackgroundTasks, HTTPException
+from fastapi import FastAPI, Request, BackgroundTasks, HTTPException, Depends
+from fastapi.responses import HTMLResponse, PlainTextResponse, JSONResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from dotenv import load_dotenv
 import sys
 import os
 import copy
+import html
+import time
+import secrets
+import threading
+from collections import defaultdict, deque
 
 # Hacer que los print() se impriman al instante en los logs (sin buffer)
 try:
@@ -28,6 +35,20 @@ load_dotenv()
 TOKEN = os.getenv("TELEGRAM_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./alerts.db")
+# Render entrega las URL de PostgreSQL como "postgres://", pero SQLAlchemy
+# necesita "postgresql://".
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql://" + DATABASE_URL[len("postgres://"):]
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
+
+# Panel web de alertas (/panel). Si no hay contrasena configurada, el panel
+# queda apagado (responde 404).
+PANEL_USER = os.getenv("PANEL_USER", "seguridad")
+PANEL_PASSWORD = os.getenv("PANEL_PASSWORD")
+
+# Credenciales trampa: cualquier intento de login con estos usuarios dispara
+# una alerta (nadie legitimo los conoce; aparecen "olvidados" en la app web).
+HONEY_USERS = {u.strip().lower() for u in os.getenv("HONEY_USERS", "soporte.ach,admin.ach").split(",") if u.strip()}
 
 # Correo (Gmail SMTP por defecto) -> esta cuenta ENVIA (el "cartero")
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
@@ -42,9 +63,13 @@ BANK_NAME = os.getenv("BANK_NAME", "Coopeve")
 BREVO_API_KEY = os.getenv("BREVO_API_KEY")
 
 # ---------------------------------------------------------------------------
-# Base de datos SQLite
+# Base de datos: SQLite en local, PostgreSQL en Render (permanente)
 # ---------------------------------------------------------------------------
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False} if IS_SQLITE else {},
+    pool_pre_ping=True,
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -67,6 +92,7 @@ class AlertRecord(Base):
     geo_country = Column(String)
     geo_isp = Column(String)        # proveedor de internet
     alert_email = Column(String)
+    channel = Column(String)        # canal por donde llego el atacante (qr, whatsapp...)
     timestamp = Column(DateTime, default=datetime.datetime.utcnow)
     status = Column(String, default="Pendiente")
 
@@ -85,7 +111,7 @@ Base.metadata.create_all(bind=engine)
 
 
 def _migrate_alert_columns():
-    """Agrega columnas nuevas a tablas 'alerts' ya existentes (SQLite).
+    """Agrega columnas nuevas a tablas 'alerts' ya existentes (SQLite o PostgreSQL).
 
     create_all() no modifica tablas creadas antes, asi que si la base ya
     existia (p. ej. alerts.db local) faltarian las columnas nuevas y los
@@ -100,6 +126,7 @@ def _migrate_alert_columns():
         "geo_region": "VARCHAR",
         "geo_country": "VARCHAR",
         "geo_isp": "VARCHAR",
+        "channel": "VARCHAR",
     }
     try:
         from sqlalchemy import inspect, text
@@ -174,16 +201,31 @@ BASE_PROFILE = {
         {"id": "card_1", "brand": "VISA", "name": "Coopeve Clasica", "number": "4521 **** **** 7788", "expiry": "08/28", "type": "Debito"},
         {"id": "card_2", "brand": "Mastercard", "name": "Coopeve Oro", "number": "5312 **** **** 2043", "expiry": "11/27", "type": "Credito"},
     ],
-    "movements": [
-        {"id": 1, "desc": "Supermercado Super 99", "date": "2026-10-21", "amount": -84.60, "currency": "PAB", "category": "Compras"},
-        {"id": 2, "desc": "Pago salario Coopeve S.A.", "date": "2026-10-20", "amount": 1850.00, "currency": "PAB", "category": "Ingreso"},
-        {"id": 3, "desc": "Netflix", "date": "2026-10-19", "amount": -12.99, "currency": "USD", "category": "Suscripciones"},
-        {"id": 4, "desc": "Transferencia Yappy", "date": "2026-10-18", "amount": -45.00, "currency": "PAB", "category": "Transferencia"},
-        {"id": 5, "desc": "Gasolinera Terpel", "date": "2026-10-17", "amount": -30.00, "currency": "PAB", "category": "Combustible"},
-        {"id": 6, "desc": "Deposito en efectivo", "date": "2026-10-15", "amount": 500.00, "currency": "PAB", "category": "Ingreso"},
-        {"id": 7, "desc": "Farmacia Arrocha", "date": "2026-10-14", "amount": -27.35, "currency": "PAB", "category": "Salud"},
-    ],
+    "movements": [],  # se generan con fechas recientes en build_profile()
 }
+
+# Movimientos demo: "days_ago" = hace cuantos dias ocurrieron. Asi la app
+# siempre muestra actividad reciente (Hoy, Ayer, Esta semana...).
+BASE_MOVEMENTS = [
+    {"id": 1, "desc": "Supermercado Super 99", "days_ago": 0, "amount": -84.60, "currency": "PAB", "category": "Compras"},
+    {"id": 2, "desc": "Pago salario Coopeve S.A.", "days_ago": 1, "amount": 1850.00, "currency": "PAB", "category": "Ingreso"},
+    {"id": 3, "desc": "Netflix", "days_ago": 2, "amount": -12.99, "currency": "USD", "category": "Suscripciones"},
+    {"id": 4, "desc": "Transferencia Yappy", "days_ago": 3, "amount": -45.00, "currency": "PAB", "category": "Transferencia"},
+    {"id": 5, "desc": "Gasolinera Terpel", "days_ago": 5, "amount": -30.00, "currency": "PAB", "category": "Combustible"},
+    {"id": 6, "desc": "Depósito en efectivo", "days_ago": 9, "amount": 500.00, "currency": "PAB", "category": "Ingreso"},
+    {"id": 7, "desc": "Farmacia Arrocha", "days_ago": 12, "amount": -27.35, "currency": "PAB", "category": "Salud"},
+]
+
+
+def recent_movements() -> list:
+    # Hora de Panama (UTC-5, sin horario de verano)
+    hoy = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).date()
+    movs = []
+    for m in BASE_MOVEMENTS:
+        item = {k: v for k, v in m.items() if k != "days_ago"}
+        item["date"] = (hoy - datetime.timedelta(days=m["days_ago"])).isoformat()
+        movs.append(item)
+    return movs
 
 # Usuario demo que siempre existe (sin correo propio -> usa el de respaldo)
 DEMO_USERS = {
@@ -196,6 +238,7 @@ def build_profile(full_name: str, email: str) -> dict:
     parts = full_name.split()
     first_name = " ".join(parts[:2]) if parts else full_name
     profile = copy.deepcopy(BASE_PROFILE)
+    profile["movements"] = recent_movements()
     profile["fullName"] = full_name
     profile["firstName"] = first_name
     profile["email"] = email or ""
@@ -220,15 +263,58 @@ class LoginData(BaseModel):
 class AlertData(BaseModel):
     # Optional[...] = None acepta que lleguen como null (GPS denegado, correo
     # vacio, etc.). Con "str = None" Pydantic v2 rechaza el null y responde 422.
-    honeytoken_id: str
-    device_model: str
-    device_brand: Optional[str] = None  # marca/fabricante (Samsung, Apple, etc.)
-    os_version: str
-    timezone: Optional[str] = None      # zona horaria del dispositivo
-    gps_lat: Optional[float] = None
-    gps_long: Optional[float] = None
-    user_agent: Optional[str] = None
-    alert_email: Optional[str] = None   # correo del usuario logueado (destino)
+    # max_length evita que alguien sature la base con textos gigantes.
+    honeytoken_id: str = Field(max_length=80)
+    device_model: str = Field(max_length=120)
+    device_brand: Optional[str] = Field(default=None, max_length=80)  # marca/fabricante
+    os_version: str = Field(max_length=80)
+    timezone: Optional[str] = Field(default=None, max_length=60)      # zona horaria
+    gps_lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    gps_long: Optional[float] = Field(default=None, ge=-180, le=180)
+    user_agent: Optional[str] = Field(default=None, max_length=300)
+    alert_email: Optional[str] = Field(default=None, max_length=120)  # correo del usuario logueado
+    channel: Optional[str] = Field(default=None, max_length=40)       # canal de origen (?c=qr)
+
+
+# ---------------------------------------------------------------------------
+# Limite de alertas (anti-saturacion)
+# ---------------------------------------------------------------------------
+# - Por IP: maximo 5 alertas cada 10 minutos.
+# - Duplicados: la misma IP + mismo token en menos de 60 s no se vuelve a notificar.
+# - Global: maximo 60 notificaciones por hora (protege Telegram/correo de bots).
+# Lo que se descarta igual responde "success" para no delatar al senuelo.
+_rl_lock = threading.Lock()
+_rl_ip = defaultdict(deque)
+_rl_last = {}
+_rl_global = deque()
+
+
+def allow_alert(ip: str, token: str) -> bool:
+    now = time.time()
+    with _rl_lock:
+        last = _rl_last.get((ip, token))
+        if last and now - last < 60:
+            return False
+        q = _rl_ip[ip]
+        while q and now - q[0] > 600:
+            q.popleft()
+        if len(q) >= 5:
+            return False
+        while _rl_global and now - _rl_global[0] > 3600:
+            _rl_global.popleft()
+        if len(_rl_global) >= 60:
+            return False
+        q.append(now)
+        _rl_global.append(now)
+        _rl_last[(ip, token)] = now
+        return True
+
+
+def client_ip(request: Request) -> str:
+    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "")
+    if ip and "," in ip:
+        ip = ip.split(",")[0].strip()
+    return ip or "desconocida"
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +406,7 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
     """Guarda en DB y notifica por Telegram y Correo (al correo del usuario)."""
     recipient = data.alert_email or ALERT_EMAIL_TO
     ua = user_agent or data.user_agent or "Desconocido"
+    channel = data.channel or "directo"
 
     # Geolocalizacion aproximada por IP (ciudad/pais/ISP del atacante)
     geo = geo_lookup(public_ip)
@@ -345,6 +432,7 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
                 geo_country=geo["country"],
                 geo_isp=geo["isp"],
                 alert_email=recipient,
+                channel=channel,
             ))
             db.commit()
         finally:
@@ -359,21 +447,34 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
     mapa_tg = f"\U0001F5FA️ <b>Mapa:</b> {maps_link}\n" if maps_link else ""
     mapa_btn = (f'<a href="{maps_link}" style="display:inline-block;margin-top:16px;background:#0e7a3a;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-size:14px">&#128506;&#65039; Ver ubicacion en Google Maps</a>' if maps_link else '')
 
-    device_txt = data.device_model + (f" / {data.device_brand}" if data.device_brand else "")
-    tz_txt = f" | TZ: {data.timezone}" if data.timezone else ""
+    # Todo lo que viene del atacante se escapa antes de meterlo en HTML
+    # (Telegram y correo): evita que inyecte etiquetas o enlaces falsos.
+    e = lambda v: html.escape(str(v)) if v is not None else ""
+    device_txt = e(data.device_model + (f" / {data.device_brand}" if data.device_brand else ""))
+    tz_txt = f" | TZ: {e(data.timezone)}" if data.timezone else ""
+    token_txt = e(data.honeytoken_id)
+    os_txt = e(data.os_version)
+    ua_txt = e(ua[:300])
+    lang_txt = e(accept_language or "N/D")
+    rcpt_txt = e(recipient or "N/D")
+    ch_txt = e(channel)
+    geo_txt = e(geo_line)
+    isp_txt = e(geo["isp"] or "N/D")
+    ip_txt = e(public_ip)
 
     telegram_html = (
         f"\U0001F6A8 <b>ALERTA DE SEGURIDAD: HONEYTOKEN ACTIVADO</b> \U0001F6A8\n\n"
-        f"\U0001F539 <b>Token:</b> {data.honeytoken_id}\n"
-        f"\U0001F464 <b>Cuenta:</b> {recipient or 'N/D'}\n"
-        f"\U0001F310 <b>IP Publica:</b> {public_ip}\n"
-        f"\U0001F3E2 <b>Ubicacion por IP:</b> {geo_line}\n"
-        f"\U0001F4E1 <b>Proveedor (ISP):</b> {geo['isp'] or 'N/D'}\n"
-        f"\U0001F4F1 <b>Dispositivo:</b> {device_txt} ({data.os_version}){tz_txt}\n"
+        f"\U0001F539 <b>Token:</b> {token_txt}\n"
+        f"\U0001F4CC <b>Canal:</b> {ch_txt}\n"
+        f"\U0001F464 <b>Cuenta:</b> {rcpt_txt}\n"
+        f"\U0001F310 <b>IP Publica:</b> {ip_txt}\n"
+        f"\U0001F3E2 <b>Ubicacion por IP:</b> {geo_txt}\n"
+        f"\U0001F4E1 <b>Proveedor (ISP):</b> {isp_txt}\n"
+        f"\U0001F4F1 <b>Dispositivo:</b> {device_txt} ({os_txt}){tz_txt}\n"
         f"\U0001F9ED <b>GPS:</b> {gps_text}\n"
         f"{mapa_tg}"
-        f"\U0001F310 <b>Navegador:</b> {ua[:200]}\n"
-        f"\U0001F5E3️ <b>Idioma:</b> {accept_language or 'N/D'}\n"
+        f"\U0001F310 <b>Navegador:</b> {e(ua[:200])}\n"
+        f"\U0001F5E3️ <b>Idioma:</b> {lang_txt}\n"
         f"⏰ <b>Fecha:</b> {fecha}\n\n"
         f"⚠️ Alerta guardada en DB y notificada."
     )
@@ -386,16 +487,17 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
       </div>
       <div style="padding:24px;color:#1e293b">
         <table style="width:100%;border-collapse:collapse;font-size:14px">
-          <tr><td style="padding:8px 0;color:#64748b;width:150px">Token</td><td style="padding:8px 0"><b>{data.honeytoken_id}</b></td></tr>
-          <tr><td style="padding:8px 0;color:#64748b">Cuenta</td><td style="padding:8px 0">{recipient or 'N/D'}</td></tr>
-          <tr><td style="padding:8px 0;color:#64748b">IP publica</td><td style="padding:8px 0">{public_ip}</td></tr>
-          <tr><td style="padding:8px 0;color:#64748b">Ubicacion por IP</td><td style="padding:8px 0">{geo_line}</td></tr>
-          <tr><td style="padding:8px 0;color:#64748b">Proveedor (ISP)</td><td style="padding:8px 0">{geo['isp'] or 'N/D'}</td></tr>
-          <tr><td style="padding:8px 0;color:#64748b">Dispositivo</td><td style="padding:8px 0">{device_txt} ({data.os_version})</td></tr>
-          <tr><td style="padding:8px 0;color:#64748b">Zona horaria</td><td style="padding:8px 0">{data.timezone or 'N/D'}</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b;width:150px">Token</td><td style="padding:8px 0"><b>{token_txt}</b></td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Canal</td><td style="padding:8px 0">{ch_txt}</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Cuenta</td><td style="padding:8px 0">{rcpt_txt}</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">IP publica</td><td style="padding:8px 0">{ip_txt}</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Ubicacion por IP</td><td style="padding:8px 0">{geo_txt}</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Proveedor (ISP)</td><td style="padding:8px 0">{isp_txt}</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Dispositivo</td><td style="padding:8px 0">{device_txt} ({os_txt})</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Zona horaria</td><td style="padding:8px 0">{e(data.timezone or 'N/D')}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">GPS</td><td style="padding:8px 0">{gps_text}</td></tr>
-          <tr><td style="padding:8px 0;color:#64748b">Navegador</td><td style="padding:8px 0;word-break:break-all">{ua[:300]}</td></tr>
-          <tr><td style="padding:8px 0;color:#64748b">Idioma</td><td style="padding:8px 0">{accept_language or 'N/D'}</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Navegador</td><td style="padding:8px 0;word-break:break-all">{ua_txt}</td></tr>
+          <tr><td style="padding:8px 0;color:#64748b">Idioma</td><td style="padding:8px 0">{lang_txt}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">Fecha</td><td style="padding:8px 0">{fecha}</td></tr>
         </table>
         {mapa_btn}
@@ -406,6 +508,25 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
 
     _send_telegram(telegram_html)
     _send_email(recipient, f"[{BANK_NAME}] Alerta de seguridad: HoneyToken activado", email_html)
+
+
+def web_alert(request: Request, token: str, background_tasks: BackgroundTasks, extra_ua: str = None):
+    """Alerta por senuelos del lado del servidor (rutas y credenciales trampa).
+
+    No hay GPS ni modelo de equipo: se registra IP, navegador e idioma.
+    """
+    ip = client_ip(request)
+    if not allow_alert(ip, token):
+        return
+    ua = request.headers.get("user-agent") or extra_ua or "Desconocido"
+    data = AlertData(
+        honeytoken_id=token[:80],
+        device_model="N/D (acceso web)",
+        os_version="N/D",
+        user_agent=ua[:300],
+        channel=(request.query_params.get("c") or "web")[:40],
+    )
+    background_tasks.add_task(send_alert, data, ip, ua, request.headers.get("accept-language"))
 
 
 # ---------------------------------------------------------------------------
@@ -442,8 +563,14 @@ async def register(data: RegisterData):
 
 
 @app.post("/login")
-async def login(creds: LoginData):
+async def login(creds: LoginData, request: Request, background_tasks: BackgroundTasks):
     username = creds.username.strip().lower()
+
+    # 0) Credencial trampa: alerta y responde igual que un login fallido.
+    if username in HONEY_USERS:
+        web_alert(request, f"Credencial_Trampa:{username}", background_tasks)
+        # Se devuelve (no se lanza) para que FastAPI ejecute la alerta en segundo plano.
+        return JSONResponse(status_code=401, content={"detail": "Usuario o contrasena incorrectos"})
 
     # 1) Usuario demo
     demo = DEMO_USERS.get(username)
@@ -464,13 +591,100 @@ async def login(creds: LoginData):
 
 @app.post("/alert")
 async def trigger_alert(alert: AlertData, request: Request, background_tasks: BackgroundTasks):
-    public_ip = request.headers.get("x-forwarded-for", request.client.host)
-    if public_ip and "," in public_ip:
-        public_ip = public_ip.split(",")[0].strip()
-    user_agent = request.headers.get("user-agent")
-    accept_language = request.headers.get("accept-language")
-    background_tasks.add_task(send_alert, alert, public_ip, user_agent, accept_language)
+    public_ip = client_ip(request)
+    if allow_alert(public_ip, alert.honeytoken_id):
+        user_agent = request.headers.get("user-agent")
+        accept_language = request.headers.get("accept-language")
+        background_tasks.add_task(send_alert, alert, public_ip, user_agent, accept_language)
+    else:
+        print(f"[Alerta] Descartada por limite: {public_ip} / {alert.honeytoken_id}")
     return {"status": "success", "message": "Senuelo activado", "redirect": "senuelo_exito"}
+
+
+# ---------------------------------------------------------------------------
+# Rutas trampa: un escaner o curioso que las visite queda registrado.
+# robots.txt las "esconde", lo que justamente atrae a los atacantes.
+# ---------------------------------------------------------------------------
+TRAP_PATHS = ["/admin", "/backup", "/ach-interno", "/api/v1/ach/export"]
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+async def robots():
+    return "User-agent: *\n" + "".join(f"Disallow: {p}\n" for p in TRAP_PATHS)
+
+
+def _make_trap(path: str):
+    async def trap(request: Request, background_tasks: BackgroundTasks):
+        web_alert(request, f"Ruta_Trampa:{path}", background_tasks)
+        # Respuesta creible de "acceso restringido"
+        return JSONResponse(status_code=403, content={"detail": "Acceso restringido. Requiere VPN corporativa."})
+    return trap
+
+
+for _p in TRAP_PATHS:
+    app.add_api_route(_p, _make_trap(_p), methods=["GET", "POST"], include_in_schema=False)
+
+
+# ---------------------------------------------------------------------------
+# Panel de alertas protegido con usuario y contrasena (variables PANEL_USER y
+# PANEL_PASSWORD en Render). Sin PANEL_PASSWORD el panel no existe (404).
+# ---------------------------------------------------------------------------
+_basic = HTTPBasic(auto_error=False)
+
+
+def _panel_auth(creds: HTTPBasicCredentials = Depends(_basic)):
+    if not PANEL_PASSWORD:
+        raise HTTPException(status_code=404, detail="Not Found")
+    ok = creds is not None and secrets.compare_digest(creds.username, PANEL_USER) \
+        and secrets.compare_digest(creds.password, PANEL_PASSWORD)
+    if not ok:
+        raise HTTPException(status_code=401, detail="No autorizado", headers={"WWW-Authenticate": "Basic"})
+
+
+@app.get("/panel", response_class=HTMLResponse, include_in_schema=False)
+async def panel(_: None = Depends(_panel_auth)):
+    db = SessionLocal()
+    try:
+        rows = db.query(AlertRecord).order_by(AlertRecord.id.desc()).limit(200).all()
+        total = db.query(AlertRecord).count()
+    finally:
+        db.close()
+    e = lambda v: html.escape(str(v)) if v not in (None, "") else "&mdash;"
+    hoy = datetime.datetime.utcnow().date()
+    hoy_n = sum(1 for r in rows if r.timestamp and r.timestamp.date() == hoy)
+    con_gps = sum(1 for r in rows if r.gps_lat is not None)
+    trs = []
+    for r in rows:
+        mapa = (f'<a href="https://www.google.com/maps?q={r.gps_lat},{r.gps_long}" target="_blank" rel="noopener">mapa</a>'
+                if r.gps_lat is not None and r.gps_long is not None else "&mdash;")
+        lugar = ", ".join(x for x in (r.geo_city, r.geo_country) if x)
+        fecha = (r.timestamp - datetime.timedelta(hours=5)).strftime("%Y-%m-%d %H:%M") if r.timestamp else ""
+        trs.append(
+            f"<tr><td>{r.id}</td><td>{e(fecha)}</td><td><b>{e(r.honeytoken_id)}</b></td><td>{e(r.channel)}</td>"
+            f"<td>{e(r.ip_address)}</td><td>{e(lugar)}</td><td>{e(r.geo_isp)}</td>"
+            f"<td>{e(r.device_model)}<br><small>{e(r.os_version)}</small></td><td>{mapa}</td></tr>"
+        )
+    body = "".join(trs) or '<tr><td colspan="9" style="text-align:center;padding:30px">Sin alertas todavia.</td></tr>'
+    return f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Panel de alertas - {html.escape(BANK_NAME)}</title>
+<style>
+body{{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:0;background:#f1f5f9;color:#0f172a}}
+header{{background:#0e7a3a;color:#fff;padding:20px 28px}} h1{{margin:0;font-size:22px}}
+.kpis{{display:flex;gap:14px;padding:20px 28px;flex-wrap:wrap}}
+.kpi{{background:#fff;border-radius:12px;padding:14px 20px;min-width:150px;box-shadow:0 2px 6px rgba(0,0,0,.06)}}
+.kpi b{{display:block;font-size:26px;color:#0e7a3a}}
+.wrap{{padding:0 28px 28px;overflow-x:auto}}
+table{{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;font-size:13px}}
+th{{background:#e2e8f0;text-align:left;padding:10px}} td{{padding:10px;border-top:1px solid #e2e8f0;vertical-align:top}}
+a{{color:#0e7a3a}}
+</style></head><body>
+<header><h1>&#128737;&#65039; Panel de alertas &mdash; {html.escape(BANK_NAME)}</h1>
+<div style="opacity:.85;font-size:13px;margin-top:4px">Ultimas 200 activaciones del honeytoken (hora de Panama)</div></header>
+<div class="kpis"><div class="kpi">Total<b>{total}</b></div><div class="kpi">Hoy<b>{hoy_n}</b></div>
+<div class="kpi">Con GPS<b>{con_gps}</b></div></div>
+<div class="wrap"><table><tr><th>#</th><th>Fecha</th><th>Senuelo</th><th>Canal</th><th>IP</th><th>Ubicacion</th>
+<th>ISP</th><th>Dispositivo</th><th>GPS</th></tr>{body}</table></div></body></html>"""
 
 
 if __name__ == "__main__":

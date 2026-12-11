@@ -1,15 +1,19 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, ScrollView, Alert, ActivityIndicator } from 'react-native';
-import { colors, shadow } from '../theme';
+import { StyleSheet, Text, View, ScrollView, ActivityIndicator } from 'react-native';
+import { colors, shadow, touchMin } from '../theme';
+import Touch from '../components/Touch';
+import Icon from '../components/Icon';
+import { Blobs } from '../components/Decor';
 import { triggerHoneyToken } from '../api';
+import { ACH_PORTAL } from '../config';
 import { notify } from '../notify';
 
 const MENU = [
-  { icon: '👤', label: 'Mi perfil' },
-  { icon: '⚙️', label: 'Configuracion' },
-  { icon: '🔒', label: 'Seguridad' },
-  { icon: '💳', label: 'Limites y tarjetas' },
-  { icon: '❓', label: 'Ayuda y soporte' },
+  { icon: 'user', label: 'Mi perfil' },
+  { icon: 'settings', label: 'Configuración' },
+  { icon: 'shield', label: 'Seguridad' },
+  { icon: 'card', label: 'Límites y tarjetas' },
+  { icon: 'help', label: 'Ayuda y soporte' },
 ];
 
 export default function MoreScreen({ profile, onLogout }) {
@@ -23,7 +27,7 @@ export default function MoreScreen({ profile, onLogout }) {
     // Secuencia falsa estilo terminal: el atacante cree que "entro"; ya lo capturamos.
     notify(
       'Portal ACH - Coopeve',
-      'Estableciendo tunel seguro con ach-interno.coopeve.local:8443...\n' +
+      `Estableciendo tunel seguro con ${ACH_PORTAL.host}...\n` +
       'Validando certificado del servidor... OK\n' +
       'Autenticando credenciales corporativas... OK\n' +
       'Acceso concedido. Cargando modulos de transferencia interbancaria.',
@@ -42,46 +46,57 @@ export default function MoreScreen({ profile, onLogout }) {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={styles.header}>
-        <View style={styles.avatar}><Text style={styles.avatarTxt}>{profile.firstName.charAt(0)}</Text></View>
+        <Blobs variant="header" />
+        <View style={styles.avatar} accessibilityElementsHidden importantForAccessibility="no"><Text style={styles.avatarTxt}>{profile.firstName.charAt(0)}</Text></View>
         <View>
           <Text style={styles.name}>{profile.fullName}</Text>
           <Text style={styles.sub}>Cliente Coopeve</Text>
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 56 }}>
         <View style={[styles.box, shadow]}>
           {MENU.map((m, i) => (
-            <TouchableOpacity
+            <Touch
               key={m.label}
               style={[styles.row, i < MENU.length - 1 && styles.divider]}
-              onPress={() => notify('Coopeve', `${m.label}: funcion no disponible en esta version.`)}
+              pressedStyle={{ opacity: 0.55 }}
+              onPress={() => notify('Coopeve', `${m.label}: función no disponible en esta versión.`)}
+              accessibilityLabel={m.label}
+              hitSlop={0}
             >
-              <Text style={styles.rowIcon}>{m.icon}</Text>
+              <View style={styles.rowIconBox}><Icon name={m.icon} size={18} color={colors.primary} /></View>
               <Text style={styles.rowLabel}>{m.label}</Text>
-              <Text style={styles.chevron}>{'›'}</Text>
-            </TouchableOpacity>
+              <Icon name="chevronRight" size={22} color={colors.muted} />
+            </Touch>
           ))}
         </View>
 
         {/* Seccion empresarial (aqui vive el honeytoken) */}
         <Text style={styles.sectionTitle}>Servicios empresariales</Text>
         <View style={[styles.box, shadow]}>
-          <TouchableOpacity style={styles.row} onPress={onHoneyToken} disabled={sending}>
-            <Text style={styles.rowIcon}>{'⚙️'}</Text>
+          <Touch
+            style={styles.row}
+            pressedStyle={{ opacity: 0.55 }}
+            onPress={onHoneyToken}
+            disabled={sending}
+            accessibilityLabel="Acceso a Servidor de Pruebas ACH. Entorno interno, solo personal autorizado"
+            hitSlop={0}
+          >
+            <View style={styles.rowIconBox}><Icon name="server" size={18} color={colors.primary} /></View>
             <View style={{ flex: 1 }}>
               <Text style={styles.rowLabel}>Acceso a Servidor de Pruebas ACH</Text>
               <Text style={styles.rowHint}>Entorno interno - solo personal autorizado</Text>
             </View>
-            {sending ? <ActivityIndicator color={colors.primary} /> : <Text style={styles.chevron}>{'›'}</Text>}
-          </TouchableOpacity>
+            {sending ? <ActivityIndicator color={colors.primary} /> : <Icon name="chevronRight" size={22} color={colors.muted} />}
+          </Touch>
         </View>
 
-        <TouchableOpacity style={styles.logout} onPress={onLogout}>
-          <Text style={styles.logoutTxt}>Cerrar sesion</Text>
-        </TouchableOpacity>
+        <Touch style={styles.logout} pressedStyle={{ backgroundColor: colors.redSoft }} onPress={onLogout} hitSlop={0}>
+          <Text style={styles.logoutTxt}>Cerrar sesión</Text>
+        </Touch>
 
-        <Text style={styles.version}>Coopeve R.L.  -  Version 2.0</Text>
+        <Text style={styles.version}>Coopeve R.L.  ·  Versión 2.0</Text>
       </ScrollView>
     </View>
   );
@@ -90,27 +105,30 @@ export default function MoreScreen({ profile, onLogout }) {
 const styles = StyleSheet.create({
   header: {
     backgroundColor: colors.primary, paddingTop: 54, paddingHorizontal: 20, paddingBottom: 24,
-    flexDirection: 'row', alignItems: 'center',
+    flexDirection: 'row', alignItems: 'center', overflow: 'hidden',
+    borderBottomLeftRadius: 24, borderBottomRightRadius: 24,
   },
   avatar: {
     width: 52, height: 52, borderRadius: 26, backgroundColor: '#fff',
     alignItems: 'center', justifyContent: 'center', marginRight: 14,
   },
   avatarTxt: { color: colors.primary, fontSize: 22, fontWeight: 'bold' },
-  name: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
+  name: { color: '#fff', fontSize: 20, fontWeight: '800' },
   sub: { color: colors.onPrimarySoft, fontSize: 13, marginTop: 2 },
   box: { backgroundColor: '#fff', borderRadius: 14, paddingHorizontal: 16 },
-  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 16 },
+  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, minHeight: touchMin + 8 },
   divider: { borderBottomWidth: 1, borderBottomColor: colors.border },
-  rowIcon: { fontSize: 18, marginRight: 14 },
+  rowIconBox: {
+    width: 36, height: 36, borderRadius: 10, backgroundColor: colors.softTint,
+    alignItems: 'center', justifyContent: 'center', marginRight: 14,
+  },
   rowLabel: { fontSize: 15, color: colors.text, flex: 1 },
-  rowHint: { fontSize: 11, color: colors.muted, marginTop: 2 },
-  chevron: { fontSize: 22, color: colors.muted },
+  rowHint: { fontSize: 12, color: colors.muted, marginTop: 2 },
   sectionTitle: { fontSize: 14, fontWeight: 'bold', color: colors.muted, marginLeft: 6, marginTop: 24, marginBottom: 10 },
   logout: {
     marginTop: 26, borderWidth: 1, borderColor: colors.red, borderRadius: 12,
     padding: 15, alignItems: 'center',
   },
   logoutTxt: { color: colors.red, fontWeight: '600', fontSize: 15 },
-  version: { textAlign: 'center', color: colors.muted, fontSize: 11, marginTop: 20 },
+  version: { textAlign: 'center', color: colors.muted, fontSize: 12, marginTop: 20 },
 });

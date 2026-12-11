@@ -1,20 +1,39 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, ScrollView } from 'react-native';
-import { colors, shadow, shadowSoft } from '../theme';
+import { StyleSheet, Text, View, ScrollView, RefreshControl } from 'react-native';
+import { colors, shadow, shadowSoft, touchMin } from '../theme';
+import Touch from '../components/Touch';
+import Icon from '../components/Icon';
+import { FadeIn, Snowfall } from '../components/Motion';
+import { Blobs, Lights, CountUp } from '../components/Decor';
+import { isChristmas, xmas, seasonGreeting } from '../season';
 import { formatMoney, relativeDate, greeting } from '../utils';
 import { notify } from '../notify';
 
 const QUICK = [
-  { id: 'transfer', icon: '⇄', label: 'Transferir' },
-  { id: 'yappy', icon: '📲', label: 'Yappy' },
-  { id: 'pay', icon: '🧾', label: 'Pagar' },
-  { id: 'more', icon: '☰', label: 'Mas' },
+  { id: 'transfer', icon: 'transfer', label: 'Transferir', bg: '#dcfce7', fg: '#15803d' },
+  { id: 'yappy', icon: 'phone', label: 'Yappy', bg: '#e0f2fe', fg: '#0369a1' },
+  { id: 'pay', icon: 'receipt', label: 'Pagar', bg: '#fef3c7', fg: '#b45309' },
+  { id: 'more', icon: 'menu', label: 'Más', bg: '#f1f5f9', fg: '#334155' },
 ];
 
-const ACC_ICON = { acc_ahorro: '🐷', acc_corriente: '🏦', acc_dolares: '💵' };
+const ACC_ICON = { acc_ahorro: 'piggy', acc_corriente: 'bank', acc_dolares: 'cash' };
+// Color de acento por tipo de cuenta (fondo del icono / franja lateral).
+const ACC_TINT = {
+  acc_ahorro: { bg: '#dcfce7', bar: '#16a34a' },
+  acc_corriente: { bg: '#e0f2fe', bar: '#0284c7' },
+  acc_dolares: { bg: '#fef3c7', bar: '#d97706' },
+};
 
 export default function HomeScreen({ profile, navigate }) {
   const [showBalance, setShowBalance] = useState(true);
+  const christmas = isChristmas();
+
+  // Deslizar hacia abajo para actualizar (simulado: los datos ya estan al dia).
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = () => {
+    setRefreshing(true);
+    setTimeout(() => setRefreshing(false), 1200);
+  };
   const main = profile.accounts[0];
   const recent = profile.movements.slice(0, 4);
 
@@ -27,106 +46,177 @@ export default function HomeScreen({ profile, navigate }) {
   const onQuick = (id) => {
     if (id === 'transfer') navigate('transfer');
     else if (id === 'more') navigate('more');
-    else if (id === 'yappy') notify('Yappy', 'Abriendo Yappy... servicio no disponible en esta version demo.');
+    else if (id === 'yappy') notify('Yappy', 'Abriendo Yappy... servicio no disponible en esta versión demo.');
     else navigate('transfer');
   };
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} contentContainerStyle={{ paddingBottom: 30 }}>
+    <ScrollView
+      style={{ flex: 1, backgroundColor: colors.bg }}
+      contentContainerStyle={{ paddingBottom: 56 }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" colors={[colors.primary]} />}
+    >
       {/* Encabezado */}
       <View style={styles.header}>
+        <Blobs variant="header" />
+        {christmas && <Snowfall count={18} />}
+        {christmas && <Lights style={styles.headerLights} />}
         <View style={styles.topRow}>
           <View>
             <Text style={styles.hello}>{greeting()},</Text>
             <Text style={styles.name}>{profile.firstName}</Text>
+            {christmas && (
+              <View style={styles.seasonChip}>
+                <Text style={styles.seasonChipTxt}>{'❄\uFE0E'}  {seasonGreeting()}</Text>
+              </View>
+            )}
           </View>
-          <TouchableOpacity
+          <Touch
             style={styles.bell}
             onPress={() => notify('Notificaciones', 'Tiene 2 avisos nuevos de seguridad. Revise su correo registrado.')}
+            accessibilityLabel="Notificaciones, 2 avisos nuevos"
           >
-            <Text style={styles.bellIcon}>🔔</Text>
+            <Icon name="bell" size={18} color="#fff" />
             <View style={styles.bellDot} />
-          </TouchableOpacity>
+          </Touch>
         </View>
 
-        <View style={[styles.mainCard, shadow]}>
+        <FadeIn delay={40} style={[styles.mainCard, styles.mainShadow]}>
+          <Blobs variant="card" />
           <View style={styles.mainTop}>
-            <Text style={styles.mainLabel}>{main.type}</Text>
-            <TouchableOpacity onPress={() => setShowBalance((v) => !v)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-              <Text style={styles.eye}>{showBalance ? '👁' : '🙈'}</Text>
-            </TouchableOpacity>
+            <View style={styles.mainChip}><Text style={styles.mainChipTxt}>{main.type}</Text></View>
+            <Touch
+              style={styles.eyeBtn}
+              onPress={() => setShowBalance((v) => !v)}
+              accessibilityLabel={showBalance ? 'Ocultar saldos' : 'Mostrar saldos'}
+            >
+              <Icon name={showBalance ? 'eye' : 'eyeOff'} size={18} color="#fff" />
+            </Touch>
           </View>
-          <Text style={styles.mainNumber}>{main.number}</Text>
-          <Text style={styles.mainBalance}>{showBalance ? formatMoney(main.balance, main.currency) : hidden}</Text>
           <Text style={styles.mainCurrency}>Saldo disponible</Text>
-        </View>
+          {showBalance
+            ? <CountUp style={styles.mainBalance} value={main.balance} format={(n) => formatMoney(n, main.currency)} />
+            : <Text style={styles.mainBalance}>{hidden}</Text>}
+          <View style={styles.mainBottom}>
+            <Text style={styles.mainNumber}>{main.number}</Text>
+            <Text style={styles.mainBrand}>COOPEVE</Text>
+          </View>
+        </FadeIn>
       </View>
 
       {/* Accesos rapidos */}
-      <View style={styles.quickRow}>
+      <FadeIn delay={80} style={styles.quickRow}>
         {QUICK.map((q) => (
-          <TouchableOpacity key={q.id} style={styles.quickItem} onPress={() => onQuick(q.id)}>
-            <View style={styles.quickIconBox}><Text style={styles.quickIcon}>{q.icon}</Text></View>
+          <Touch key={q.id} style={styles.quickItem} onPress={() => onQuick(q.id)} accessibilityLabel={q.label} hitSlop={0}>
+            <View style={[styles.quickIconBox, { backgroundColor: q.bg }]}><Icon name={q.icon} size={22} color={q.fg} /></View>
             <Text style={styles.quickLabel}>{q.label}</Text>
-          </TouchableOpacity>
+          </Touch>
         ))}
-      </View>
+      </FadeIn>
 
-      {/* Resumen del mes */}
-      <View style={styles.summaryRow}>
-        <View style={[styles.summaryCard, shadowSoft]}>
-          <View style={[styles.summaryIcon, { backgroundColor: colors.greenSoft }]}><Text>↑</Text></View>
-          <View>
-            <Text style={styles.summaryLabel}>Ingresos</Text>
-            <Text style={[styles.summaryValue, { color: colors.green }]}>{formatMoney(income)}</Text>
+      {/* Resumen del mes: ingresos vs gastos con barra de proporcion */}
+      <FadeIn delay={160} style={[styles.summaryBox, shadowSoft]}>
+        <View style={styles.summaryHead}>
+          <Text style={styles.summaryTitle}>Resumen del mes</Text>
+          <Text style={styles.summaryNet}>
+            Neto {formatMoney(income - expense)}
+          </Text>
+        </View>
+        <View style={styles.summaryRow}>
+          <View style={styles.summaryCard}>
+            <View style={[styles.summaryIcon, { backgroundColor: colors.greenSoft }]}><Icon name="arrowUp" size={16} color={colors.green} /></View>
+            <View>
+              <Text style={styles.summaryLabel}>Ingresos</Text>
+              <Text style={[styles.summaryValue, { color: colors.green }]}>{formatMoney(income)}</Text>
+            </View>
+          </View>
+          <View style={styles.summaryCard}>
+            <View style={[styles.summaryIcon, { backgroundColor: colors.redSoft }]}><Icon name="arrowDown" size={16} color={colors.red} /></View>
+            <View>
+              <Text style={styles.summaryLabel}>Gastos</Text>
+              <Text style={[styles.summaryValue, { color: colors.red }]}>{formatMoney(expense)}</Text>
+            </View>
           </View>
         </View>
-        <View style={[styles.summaryCard, shadowSoft]}>
-          <View style={[styles.summaryIcon, { backgroundColor: colors.redSoft }]}><Text>↓</Text></View>
-          <View>
-            <Text style={styles.summaryLabel}>Gastos</Text>
-            <Text style={[styles.summaryValue, { color: colors.red }]}>{formatMoney(expense)}</Text>
-          </View>
+        <View
+          style={styles.ratioTrack}
+          accessible
+          accessibilityLabel={`Gastaste el ${Math.round((expense / Math.max(income, 1)) * 100)} por ciento de tus ingresos`}
+        >
+          <View style={[styles.ratioFill, { flex: Math.max(income - expense, 0) }]} />
+          <View style={[styles.ratioSpent, { flex: expense }]} />
         </View>
-      </View>
+        <Text style={styles.ratioTxt}>
+          Has usado el {Math.round((expense / Math.max(income, 1)) * 100)}% de tus ingresos este mes
+        </Text>
+      </FadeIn>
+
+      {/* Banner de temporada (solo en diciembre / inicio de enero) */}
+      {christmas && (
+        <FadeIn delay={240}>
+          <Touch
+            style={styles.xmas}
+            pressedStyle={{ opacity: 0.9, transform: [{ scale: 0.98 }] }}
+            onPress={() => notify('Coopeve', 'Compras navideñas a 3 meses sin intereses con su tarjeta Coopeve. Aplican restricciones.')}
+            accessibilityLabel={`${seasonGreeting()}. Compras navideñas a 3 meses sin intereses.`}
+            hitSlop={0}
+          >
+            <Snowfall count={8} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.xmasTitle}>¡{seasonGreeting()}, {profile.firstName}!</Text>
+              <Text style={styles.xmasSub}>Compras navideñas a 3 meses sin intereses con tu tarjeta Coopeve.</Text>
+            </View>
+            <Text style={styles.xmasStar}>{'★\uFE0E'}</Text>
+          </Touch>
+        </FadeIn>
+      )}
 
       {/* Banner promocional */}
-      <TouchableOpacity
+      <FadeIn delay={christmas ? 300 : 240}>
+      <Touch
         style={styles.promo}
-        onPress={() => notify('Coopeve', 'Promocion exclusiva para clientes. Solicite su tarjeta Oro en su sucursal.')}
+        onPress={() => notify('Coopeve', 'Promoción exclusiva para clientes. Solicite su tarjeta Oro en su sucursal.')}
+        accessibilityLabel="Tarjeta Coopeve Oro. Sin anualidad el primer año."
+        hitSlop={0}
       >
         <View style={{ flex: 1 }}>
           <Text style={styles.promoTitle}>Tarjeta Coopeve Oro</Text>
-          <Text style={styles.promoSub}>Sin anualidad el primer ano. Pide la tuya hoy.</Text>
+          <Text style={styles.promoSub}>Sin anualidad el primer año. Pide la tuya hoy.</Text>
         </View>
-        <Text style={styles.promoArrow}>›</Text>
-      </TouchableOpacity>
+        <Icon name="chevronRight" size={26} color={colors.gold} style={{ marginLeft: 8 }} />
+      </Touch>
+      </FadeIn>
 
       {/* Otras cuentas */}
       <Text style={styles.sectionTitle}>Mis cuentas</Text>
-      {profile.accounts.map((acc) => (
-        <View key={acc.id} style={[styles.accCard, shadowSoft]}>
-          <View style={styles.accIconBox}><Text style={styles.accIcon}>{ACC_ICON[acc.id] || '💳'}</Text></View>
+      {profile.accounts.map((acc, i) => (
+        <FadeIn key={acc.id} delay={320 + i * 70}>
+        <View style={[styles.accCard, shadowSoft]}>
+          <View style={[styles.accBar, { backgroundColor: (ACC_TINT[acc.id] || ACC_TINT.acc_ahorro).bar }]} />
+          <View style={[styles.accIconBox, { backgroundColor: (ACC_TINT[acc.id] || ACC_TINT.acc_ahorro).bg }]}>
+            <Icon name={ACC_ICON[acc.id] || 'card'} size={18} />
+          </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.accType}>{acc.type}</Text>
             <Text style={styles.accNumber}>{acc.number}</Text>
           </View>
           <Text style={styles.accBalance}>{showBalance ? formatMoney(acc.balance, acc.currency) : hidden}</Text>
         </View>
+        </FadeIn>
       ))}
 
       {/* Movimientos recientes */}
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>Movimientos recientes</Text>
-        <TouchableOpacity onPress={() => navigate('movements')}>
+        <Touch onPress={() => navigate('movements')} accessibilityRole="link" style={styles.seeAllBtn}>
           <Text style={styles.seeAll}>Ver todos</Text>
-        </TouchableOpacity>
+        </Touch>
       </View>
       <View style={[styles.movBox, shadowSoft]}>
         {recent.map((m, i) => (
           <View key={m.id} style={[styles.movRow, i < recent.length - 1 && styles.movDivider]}>
             <View style={[styles.movIcon, { backgroundColor: m.amount < 0 ? colors.redSoft : colors.greenSoft }]}>
-              <Text>{m.amount < 0 ? '↓' : '↑'}</Text>
+              <Icon name={m.amount < 0 ? 'arrowDown' : 'arrowUp'} size={16} color={m.amount < 0 ? colors.red : colors.green} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.movDesc}>{m.desc}</Text>
@@ -145,27 +235,49 @@ export default function HomeScreen({ profile, navigate }) {
 const styles = StyleSheet.create({
   header: {
     backgroundColor: colors.primary, paddingTop: 54, paddingHorizontal: 20, paddingBottom: 70,
-    borderBottomLeftRadius: 28, borderBottomRightRadius: 28,
+    borderBottomLeftRadius: 28, borderBottomRightRadius: 28, overflow: 'hidden',
   },
+  seasonChip: {
+    alignSelf: 'flex-start', marginTop: 6, backgroundColor: 'rgba(255,255,255,0.16)',
+    borderRadius: 12, paddingHorizontal: 10, paddingVertical: 3,
+  },
+  seasonChipTxt: { color: '#fff', fontSize: 12, fontWeight: '600' },
+  xmas: {
+    flexDirection: 'row', alignItems: 'center', backgroundColor: xmas.red, overflow: 'hidden',
+    marginHorizontal: 16, marginTop: 16, borderRadius: 16, padding: 18,
+  },
+  xmasTitle: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
+  xmasSub: { color: '#fee2e2', fontSize: 12, marginTop: 4, lineHeight: 17 },
+  xmasStar: { color: xmas.gold, fontSize: 30, marginLeft: 10 },
   topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 18 },
   hello: { color: colors.onPrimarySoft, fontSize: 15 },
   name: { color: '#fff', fontSize: 24, fontWeight: 'bold' },
   bell: {
-    width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(255,255,255,0.15)',
+    width: touchMin, height: touchMin, borderRadius: touchMin / 2, backgroundColor: 'rgba(255,255,255,0.15)',
     alignItems: 'center', justifyContent: 'center',
   },
-  bellIcon: { fontSize: 18 },
   bellDot: {
     position: 'absolute', top: 10, right: 11, width: 9, height: 9, borderRadius: 5,
     backgroundColor: '#ef4444', borderWidth: 1.5, borderColor: colors.primary,
   },
-  mainCard: { backgroundColor: '#fff', borderRadius: 18, padding: 20 },
+  headerLights: { position: 'absolute', top: 0, left: 0, right: 0 },
+  mainCard: { backgroundColor: '#064e25', borderRadius: 22, padding: 20, overflow: 'hidden' },
+  mainShadow: {
+    shadowColor: '#022c14', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.35,
+    shadowRadius: 18, elevation: 10,
+  },
   mainTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  mainLabel: { color: colors.muted, fontSize: 13 },
-  eye: { fontSize: 16 },
-  mainNumber: { color: colors.text, fontSize: 13, marginTop: 2, letterSpacing: 1 },
-  mainBalance: { color: colors.text, fontSize: 30, fontWeight: 'bold', marginTop: 10 },
-  mainCurrency: { color: colors.muted, fontSize: 12, marginTop: 2 },
+  mainChip: { backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 },
+  mainChipTxt: { color: '#fff', fontSize: 12, fontWeight: '600' },
+  mainBottom: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 },
+  mainBrand: { color: '#fde68a', fontSize: 12, fontWeight: '800', letterSpacing: 2 },
+  eyeBtn: {
+    width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  mainNumber: { color: '#d1fae5', fontSize: 13, letterSpacing: 1.5 },
+  mainBalance: { color: '#fff', fontSize: 34, fontWeight: '800', marginTop: 2, letterSpacing: -0.5 },
+  mainCurrency: { color: '#bbf7d0', fontSize: 13, marginTop: 16 },
   quickRow: {
     flexDirection: 'row', justifyContent: 'space-around',
     marginTop: -40, marginHorizontal: 16, backgroundColor: '#fff',
@@ -173,19 +285,23 @@ const styles = StyleSheet.create({
   },
   quickItem: { alignItems: 'center', flex: 1 },
   quickIconBox: {
-    width: 46, height: 46, borderRadius: 14, backgroundColor: colors.softTint,
+    width: 52, height: 52, borderRadius: 16, backgroundColor: colors.softTint,
     alignItems: 'center', justifyContent: 'center', marginBottom: 6,
   },
-  quickIcon: { fontSize: 20, color: colors.primary },
-  quickLabel: { fontSize: 12, color: colors.text },
-  summaryRow: { flexDirection: 'row', gap: 12, marginHorizontal: 16, marginTop: 18 },
-  summaryCard: {
-    flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff',
-    borderRadius: 14, padding: 14,
-  },
+  quickLabel: { fontSize: 12, color: colors.text, fontWeight: '600' },
+  summaryBox: { backgroundColor: '#fff', borderRadius: 18, marginHorizontal: 16, marginTop: 18, padding: 16 },
+  summaryHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  summaryTitle: { fontSize: 15, fontWeight: '800', color: colors.text },
+  summaryNet: { fontSize: 12, fontWeight: '700', color: colors.primary, backgroundColor: colors.softTint, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, overflow: 'hidden' },
+  summaryRow: { flexDirection: 'row', gap: 12 },
+  summaryCard: { flex: 1, flexDirection: 'row', alignItems: 'center' },
   summaryIcon: {
     width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginRight: 10,
   },
+  ratioTrack: { flexDirection: 'row', height: 8, borderRadius: 4, overflow: 'hidden', marginTop: 14, backgroundColor: colors.border },
+  ratioFill: { backgroundColor: '#22c55e' },
+  ratioSpent: { backgroundColor: '#ef4444' },
+  ratioTxt: { fontSize: 12, color: colors.muted, marginTop: 8 },
   summaryLabel: { fontSize: 12, color: colors.muted },
   summaryValue: { fontSize: 15, fontWeight: 'bold', marginTop: 2 },
   promo: {
@@ -194,19 +310,19 @@ const styles = StyleSheet.create({
   },
   promoTitle: { color: colors.gold, fontSize: 15, fontWeight: 'bold' },
   promoSub: { color: '#cbd5e1', fontSize: 12, marginTop: 3 },
-  promoArrow: { color: colors.gold, fontSize: 26, marginLeft: 8 },
-  sectionTitle: { fontSize: 16, fontWeight: 'bold', color: colors.text, marginLeft: 20, marginTop: 24, marginBottom: 10 },
+  sectionTitle: { fontSize: 17, fontWeight: '800', color: colors.text, marginLeft: 20, marginTop: 24, marginBottom: 10 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingRight: 20 },
-  seeAll: { color: colors.primary, fontSize: 13, marginTop: 24, marginBottom: 10 },
+  seeAllBtn: { marginTop: 24, marginBottom: 10, paddingVertical: 4 },
+  seeAll: { color: colors.primary, fontSize: 13, fontWeight: '600' },
   accCard: {
-    flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff',
-    marginHorizontal: 16, padding: 14, borderRadius: 14, marginBottom: 10,
+    flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', overflow: 'hidden',
+    marginHorizontal: 16, padding: 14, paddingLeft: 18, borderRadius: 16, marginBottom: 10,
   },
+  accBar: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 5 },
   accIconBox: {
     width: 42, height: 42, borderRadius: 12, backgroundColor: colors.softTint,
     alignItems: 'center', justifyContent: 'center', marginRight: 12,
   },
-  accIcon: { fontSize: 18 },
   accType: { fontSize: 14, fontWeight: '600', color: colors.text },
   accNumber: { fontSize: 12, color: colors.muted, marginTop: 2 },
   accBalance: { fontSize: 15, fontWeight: 'bold', color: colors.text },

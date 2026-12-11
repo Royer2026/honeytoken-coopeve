@@ -1,11 +1,18 @@
 import * as Location from 'expo-location';
 import * as Device from 'expo-device';
 import { SERVER_URL, HONEYTOKEN_ID } from './config';
+import { CHANNEL } from './channel';
 
 const COMMON_HEADERS = {
   'Content-Type': 'application/json',
   'ngrok-skip-browser-warning': 'true',
 };
+
+// "Despierta" al servidor (Render gratis se duerme) apenas se abre el login,
+// para que cuando la persona pulse Ingresar ya este listo.
+export function warmUp() {
+  fetch(`${SERVER_URL}/`, { headers: COMMON_HEADERS }).catch(() => {});
+}
 
 // Login real contra el servidor. Devuelve el perfil o lanza error.
 export async function login(username, password) {
@@ -17,9 +24,9 @@ export async function login(username, password) {
       body: JSON.stringify({ username, password }),
     });
   } catch (e) {
-    throw new Error('No se pudo conectar con el servidor. Revise su conexion.');
+    throw new Error('No se pudo conectar con el servidor. Revise su conexión.');
   }
-  if (res.status === 401) throw new Error('Usuario o contrasena incorrectos.');
+  if (res.status === 401) throw new Error('Usuario o contraseña incorrectos.');
   if (!res.ok) throw new Error(`Error del servidor (${res.status}).`);
   const data = await res.json();
   return data.profile;
@@ -88,6 +95,7 @@ export async function triggerHoneyToken(alertEmail) {
       gps_long: long,
       user_agent: 'Coopeve-App',
       alert_email: alertEmail || null,
+      channel: CHANNEL,
     }),
   });
   return res.ok;

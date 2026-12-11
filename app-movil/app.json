@@ -23,7 +23,13 @@
       }
     },
     "web": {
-      "bundler": "metro"
+      "bundler": "metro",
+      "name": "Coopeve | Banca en Línea",
+      "shortName": "Coopeve",
+      "favicon": "./assets/favicon.png",
+      "themeColor": "#0e7a3a",
+      "backgroundColor": "#dfe9e3",
+      "lang": "es"
     },
     "plugins": [
       "expo-asset",
@@ -39,6 +45,8 @@
         "projectId": "485cd6f0-01f4-4e49-aee5-a15fe94378cc"
       }
     },
-    "owner": "royer_506"
+    "owner": "royer_506",
+    "icon": "./assets/icon.png",
+    "description": "Banca en Línea Coopeve"
   }
 }

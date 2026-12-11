@@ -1,8 +1,12 @@
 import React, { useState } from 'react';
 import {
-  StyleSheet, Text, View, TouchableOpacity, TextInput, ScrollView, ActivityIndicator,
+  StyleSheet, Text, View, TextInput, ScrollView, ActivityIndicator,
 } from 'react-native';
-import { colors, shadow } from '../theme';
+import { colors, shadow, touchMin } from '../theme';
+import Touch from '../components/Touch';
+import Icon from '../components/Icon';
+import { FadeIn, PopIn } from '../components/Motion';
+import { Blobs } from '../components/Decor';
 import { formatMoney, receiptStamp, refNumber } from '../utils';
 import { notify } from '../notify';
 
@@ -20,6 +24,7 @@ export default function TransferScreen({ profile, goBack }) {
   const [detail, setDetail] = useState('');
   const [step, setStep] = useState('form'); // form | review | processing | done
   const [receipt, setReceipt] = useState(null);
+  const [otp, setOtp] = useState('');
 
   const amountNum = parseFloat(amount) || 0;
 
@@ -29,7 +34,7 @@ export default function TransferScreen({ profile, goBack }) {
       return;
     }
     if (amountNum <= 0) {
-      notify('Monto invalido', 'Ingrese un monto mayor a cero.');
+      notify('Monto inválido', 'Ingrese un monto mayor a cero.');
       return;
     }
     if (amountNum > from.balance) {
@@ -40,6 +45,11 @@ export default function TransferScreen({ profile, goBack }) {
   };
 
   const confirm = () => {
+    // Segundo factor simulado: cualquier codigo de 6 digitos es aceptado.
+    if (!/^\d{6}$/.test(otp)) {
+      notify('Código requerido', 'Ingrese el código de 6 dígitos que enviamos por SMS a su celular.');
+      return;
+    }
     setStep('processing');
     setTimeout(() => {
       setReceipt({ ref: refNumber(), stamp: receiptStamp() });
@@ -53,10 +63,13 @@ export default function TransferScreen({ profile, goBack }) {
   if (step === 'done' && receipt) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.bg }}>
-        <View style={styles.header}><Text style={styles.title}>Comprobante</Text></View>
+        <View style={styles.header}>
+          <Blobs variant="header" />
+          <Text style={styles.title}>Comprobante</Text>
+        </View>
         <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
           <View style={[styles.card, shadow, { alignItems: 'center' }]}>
-            <View style={styles.okCircle}><Text style={styles.okTick}>✓</Text></View>
+            <PopIn style={styles.okCircle}><Icon name="check" size={38} color={colors.green} /></PopIn>
             <Text style={styles.okTitle}>Transferencia exitosa</Text>
             <Text style={styles.okAmount}>{formatMoney(amountNum, from.currency)}</Text>
 
@@ -69,15 +82,17 @@ export default function TransferScreen({ profile, goBack }) {
               <Receipt label="Fecha" value={receipt.stamp} last />
             </View>
 
-            <TouchableOpacity
-              style={styles.button}
+            <Touch
+              style={[styles.button, { alignSelf: 'stretch' }]}
+              pressedStyle={{ backgroundColor: colors.primaryDark }}
               onPress={() => notify('Coopeve', 'Comprobante enviado a su correo registrado.')}
+              hitSlop={0}
             >
               <Text style={styles.buttonText}>Compartir comprobante</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.ghost} onPress={goBack}>
+            </Touch>
+            <Touch style={[styles.ghost, { alignSelf: 'stretch' }]} onPress={goBack} hitSlop={0}>
               <Text style={styles.ghostTxt}>Finalizar</Text>
-            </TouchableOpacity>
+            </Touch>
           </View>
         </ScrollView>
       </View>
@@ -90,10 +105,12 @@ export default function TransferScreen({ profile, goBack }) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.bg }}>
         <View style={styles.header}>
+          <Blobs variant="header" />
           {!busy && (
-            <TouchableOpacity onPress={() => setStep('form')} style={styles.back}>
-              <Text style={styles.backTxt}>{'‹'}  Volver</Text>
-            </TouchableOpacity>
+            <Touch onPress={() => setStep('form')} style={styles.back} accessibilityLabel="Volver">
+              <Icon name="chevronLeft" size={22} color={colors.onPrimarySoft} style={{ marginRight: 4 }} />
+              <Text style={styles.backTxt}>Volver</Text>
+            </Touch>
           )}
           <Text style={styles.title}>Confirmar transferencia</Text>
         </View>
@@ -109,14 +126,48 @@ export default function TransferScreen({ profile, goBack }) {
               {detail ? <Receipt label="Detalle" value={detail} last /> : null}
             </View>
 
-            <Text style={styles.warn}>Revise los datos. Esta operacion no se puede revertir.</Text>
+            {/* Codigo de seguridad (OTP) simulado */}
+            <View style={styles.otpBox}>
+              <Text style={styles.otpTitle}>Código de seguridad</Text>
+              <Text style={styles.otpSub}>Enviamos un código de 6 dígitos por SMS a su celular terminado en **48.</Text>
+              <TextInput
+                style={styles.otpInput}
+                value={otp}
+                onChangeText={(t) => setOtp(t.replace(/\D/g, '').slice(0, 6))}
+                placeholder="••••••"
+                placeholderTextColor={colors.placeholder}
+                keyboardType="number-pad"
+                inputMode="numeric"
+                editable={!busy}
+                autoComplete="one-time-code"
+                textContentType="oneTimeCode"
+                accessibilityLabel="Código de seguridad de 6 dígitos"
+              />
+              <Touch
+                accessibilityRole="link"
+                style={styles.resend}
+                disabled={busy}
+                onPress={() => notify('Coopeve', 'Le enviamos un nuevo código por SMS.')}
+              >
+                <Text style={styles.resendTxt}>Reenviar código</Text>
+              </Touch>
+            </View>
 
-            <TouchableOpacity style={[styles.button, busy && { opacity: 0.8 }]} onPress={confirm} disabled={busy}>
+            <Text style={styles.warn}>Revise los datos. Esta operación no se puede revertir.</Text>
+
+            <Touch
+              style={[styles.button, busy && { opacity: 0.8 }]}
+              pressedStyle={{ backgroundColor: colors.primaryDark }}
+              onPress={confirm}
+              disabled={busy}
+              accessibilityState={{ busy }}
+              hitSlop={0}
+            >
               {busy
                 ? <ActivityIndicator color="#fff" />
                 : <Text style={styles.buttonText}>Confirmar transferencia</Text>}
-            </TouchableOpacity>
-            {busy && <Text style={styles.processing}>Procesando operacion segura...</Text>}
+            </Touch>
+            {busy && <Text style={styles.processing} accessibilityLiveRegion="polite">Procesando operación segura...</Text>}
           </View>
         </ScrollView>
       </View>
@@ -127,7 +178,11 @@ export default function TransferScreen({ profile, goBack }) {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={goBack} style={styles.back}><Text style={styles.backTxt}>{'‹'}  Volver</Text></TouchableOpacity>
+          <Blobs variant="header" />
+        <Touch onPress={goBack} style={styles.back} accessibilityLabel="Volver">
+          <Icon name="chevronLeft" size={22} color={colors.onPrimarySoft} style={{ marginRight: 4 }} />
+          <Text style={styles.backTxt}>Volver</Text>
+        </Touch>
         <Text style={styles.title}>Transferir</Text>
       </View>
 
@@ -135,10 +190,18 @@ export default function TransferScreen({ profile, goBack }) {
         <Text style={styles.benefTitle}>Beneficiarios frecuentes</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 6 }}>
           {BENEFICIARIES.map((b) => (
-            <TouchableOpacity key={b.id} style={styles.benef} onPress={() => pickBeneficiary(b)}>
-              <View style={styles.benefAvatar}><Text style={styles.benefInitial}>{b.name.charAt(0)}</Text></View>
+            <Touch
+              key={b.id}
+              style={styles.benef}
+              onPress={() => pickBeneficiary(b)}
+              accessibilityLabel={`Elegir beneficiario ${b.name}`}
+              hitSlop={0}
+            >
+              <View style={[styles.benefAvatar, to === b.acc && styles.benefAvatarOn]}>
+                <Text style={styles.benefInitial}>{b.name.charAt(0)}</Text>
+              </View>
               <Text style={styles.benefName} numberOfLines={1}>{b.name.split(' ')[0]}</Text>
-            </TouchableOpacity>
+            </Touch>
           ))}
         </ScrollView>
 
@@ -153,42 +216,46 @@ export default function TransferScreen({ profile, goBack }) {
           <TextInput
             style={styles.input}
             placeholder="Nombre del beneficiario"
+            accessibilityLabel="Beneficiario"
             value={name}
             onChangeText={setName}
-            placeholderTextColor="#94a3b8"
+            placeholderTextColor={colors.placeholder}
           />
 
           <Text style={styles.label}>Cuenta destino</Text>
           <TextInput
             style={styles.input}
             placeholder="04-01-0000-000000"
+            accessibilityLabel="Cuenta destino"
             value={to}
             onChangeText={setTo}
-            placeholderTextColor="#94a3b8"
+            placeholderTextColor={colors.placeholder}
           />
 
           <Text style={styles.label}>Monto</Text>
           <TextInput
             style={styles.input}
             placeholder="0.00"
+            accessibilityLabel="Monto"
             keyboardType="decimal-pad"
             value={amount}
             onChangeText={setAmount}
-            placeholderTextColor="#94a3b8"
+            placeholderTextColor={colors.placeholder}
           />
 
           <Text style={styles.label}>Detalle (opcional)</Text>
           <TextInput
             style={styles.input}
             placeholder="Ej: Pago de alquiler"
+            accessibilityLabel="Detalle, opcional"
             value={detail}
             onChangeText={setDetail}
-            placeholderTextColor="#94a3b8"
+            placeholderTextColor={colors.placeholder}
           />
 
-          <TouchableOpacity style={styles.button} onPress={goReview}>
+          <Touch style={styles.button} pressedStyle={{ backgroundColor: colors.primaryDark }} onPress={goReview} hitSlop={0}>
             <Text style={styles.buttonText}>Continuar</Text>
-          </TouchableOpacity>
+          </Touch>
         </View>
       </ScrollView>
     </View>
@@ -205,10 +272,13 @@ function Receipt({ label, value, last }) {
 }
 
 const styles = StyleSheet.create({
-  header: { backgroundColor: colors.primary, paddingTop: 54, paddingHorizontal: 20, paddingBottom: 20 },
-  back: { marginBottom: 8 },
+  header: {
+    backgroundColor: colors.primary, paddingTop: 54, paddingHorizontal: 20, paddingBottom: 20,
+    overflow: 'hidden', borderBottomLeftRadius: 24, borderBottomRightRadius: 24,
+  },
+  back: { marginBottom: 6, marginLeft: -4, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', minHeight: touchMin },
   backTxt: { color: colors.onPrimarySoft, fontSize: 15 },
-  title: { color: '#fff', fontSize: 22, fontWeight: 'bold' },
+  title: { color: '#fff', fontSize: 26, fontWeight: '800' },
   card: { backgroundColor: '#fff', borderRadius: 16, padding: 18 },
   label: { fontSize: 13, color: colors.muted, marginTop: 14, marginBottom: 6 },
   fromBox: {
@@ -223,7 +293,7 @@ const styles = StyleSheet.create({
   },
   button: { backgroundColor: colors.primary, padding: 16, borderRadius: 12, alignItems: 'center', marginTop: 24 },
   buttonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
-  ghost: { padding: 14, alignItems: 'center', marginTop: 8 },
+  ghost: { padding: 14, alignItems: 'center', marginTop: 8, minHeight: touchMin },
   ghostTxt: { color: colors.muted, fontSize: 15, fontWeight: '600' },
   // beneficiarios
   benefTitle: { fontSize: 13, color: colors.muted, fontWeight: '600', marginBottom: 10, marginLeft: 4 },
@@ -231,7 +301,9 @@ const styles = StyleSheet.create({
   benefAvatar: {
     width: 52, height: 52, borderRadius: 26, backgroundColor: colors.softTint,
     alignItems: 'center', justifyContent: 'center', marginBottom: 6,
+    borderWidth: 2, borderColor: 'transparent',
   },
+  benefAvatarOn: { borderColor: colors.primary },
   benefInitial: { fontSize: 20, fontWeight: 'bold', color: colors.primary },
   benefName: { fontSize: 12, color: colors.text },
   // review
@@ -239,8 +311,19 @@ const styles = StyleSheet.create({
   reviewSub: { fontSize: 13, color: colors.muted, textAlign: 'center', marginBottom: 10 },
   warn: { fontSize: 12, color: colors.muted, textAlign: 'center', marginTop: 16 },
   processing: { fontSize: 13, color: colors.primary, textAlign: 'center', marginTop: 12 },
+  // OTP
+  otpBox: { backgroundColor: colors.softTint, borderRadius: 14, padding: 14, marginTop: 16 },
+  otpTitle: { fontSize: 14, fontWeight: '800', color: colors.text },
+  otpSub: { fontSize: 12, color: colors.muted, marginTop: 4, lineHeight: 17 },
+  otpInput: {
+    backgroundColor: '#fff', borderWidth: 1.5, borderColor: colors.primary, borderRadius: 12,
+    marginTop: 10, paddingVertical: 12, fontSize: 24, letterSpacing: 10, textAlign: 'center',
+    color: colors.text, fontWeight: '700',
+  },
+  resend: { alignSelf: 'center', minHeight: touchMin, justifyContent: 'center' },
+  resendTxt: { color: colors.primary, fontWeight: '700', fontSize: 13 },
   // receipt rows
-  receiptBox: { backgroundColor: '#f8fafc', borderRadius: 12, paddingHorizontal: 14, marginTop: 16 },
+  receiptBox: { backgroundColor: '#f8fafc', borderRadius: 12, paddingHorizontal: 14, marginTop: 16, alignSelf: 'stretch' },
   rRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12 },
   rDivider: { borderBottomWidth: 1, borderBottomColor: colors.border },
   rLabel: { fontSize: 13, color: colors.muted },
@@ -250,7 +333,6 @@ const styles = StyleSheet.create({
     width: 72, height: 72, borderRadius: 36, backgroundColor: colors.greenSoft,
     alignItems: 'center', justifyContent: 'center', marginTop: 6, marginBottom: 12,
   },
-  okTick: { fontSize: 38, color: colors.green, fontWeight: 'bold' },
   okTitle: { fontSize: 18, fontWeight: 'bold', color: colors.text },
   okAmount: { fontSize: 26, fontWeight: 'bold', color: colors.primary, marginTop: 6 },
 });
