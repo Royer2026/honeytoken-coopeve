@@ -13,8 +13,12 @@ export const colors = {
   onPrimaryFaint: '#8fd0a6',// textos pequenos sobre fondo verde
   softTint: '#e3f5ea',      // cajas/iconos con tinte verde claro
   green: '#16a34a',
+  greenSoft: '#dcfce7',
   red: '#dc2626',
+  redSoft: '#fee2e2',
   gold: '#d4af37',
+  chip: '#f1f5f9',
+  slate: '#1e293b',
 };
 
 export const shadow = {
@@ -23,4 +27,12 @@ export const shadow = {
   shadowOpacity: 0.08,
   shadowRadius: 10,
   elevation: 4,
+};
+
+export const shadowSoft = {
+  shadowColor: '#0f172a',
+  shadowOffset: { width: 0, height: 2 },
+  shadowOpacity: 0.05,
+  shadowRadius: 6,
+  elevation: 2,
 };
