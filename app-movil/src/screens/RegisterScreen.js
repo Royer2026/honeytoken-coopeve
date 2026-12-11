@@ -6,6 +6,7 @@ import {
 import { colors, shadow, touchMin } from '../theme';
 import Touch from '../components/Touch';
 import Icon from '../components/Icon';
+import Logo from '../components/Logo';
 import { register } from '../api';
 import { notify } from '../notify';
 
@@ -65,9 +66,7 @@ export default function RegisterScreen({ onRegistered, onGoLogin }) {
     >
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <View style={styles.brandBox}>
-          <View style={styles.logoCircle}><Text style={styles.logoIcon}>C</Text></View>
-          <Text style={styles.brand}>Coopeve</Text>
-          <Text style={styles.brandSub}>Crear cuenta</Text>
+          <Logo size={60} subtitle="Crear cuenta" />
         </View>
 
         <View style={[styles.card, shadow]}>

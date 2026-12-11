@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View, StatusBar, Platform } from 'react-native';
+import { StyleSheet, Text, View, StatusBar, Platform, BackHandler } from 'react-native';
 import { colors, touchMin } from './src/theme';
 import Touch from './src/components/Touch';
 import Icon from './src/components/Icon';
-import { FadeIn } from './src/components/Motion';
+import { SlideIn } from './src/components/Motion';
+import DialogHost from './src/components/Dialog';
 import { notify } from './src/notify';
 
 import LoginScreen from './src/screens/LoginScreen';
@@ -16,6 +17,14 @@ import TransferScreen from './src/screens/TransferScreen';
 import RestrictedScreen from './src/screens/RestrictedScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import HoneyDemoScreen from './src/screens/HoneyDemoScreen';
+import MovementDetailScreen from './src/screens/MovementDetailScreen';
+import AccountScreen from './src/screens/AccountScreen';
+import PagoMovilScreen from './src/screens/PagoMovilScreen';
+import PayScreen from './src/screens/PayScreen';
+import PromoScreen from './src/screens/PromoScreen';
+import LimitsScreen from './src/screens/LimitsScreen';
+import ProfileScreen from './src/screens/ProfileScreen';
+import HelpScreen from './src/screens/HelpScreen';
 import { currentTrapPath } from './src/webTrap';
 
 // Ruta trampa visitada en la pagina web (ej. /admin); null en la app movil.
@@ -34,25 +43,63 @@ const TABS = [
 export default function App() {
   const [profile, setProfile] = useState(null);
   const [authScreen, setAuthScreen] = useState('login'); // 'login' | 'register'
-  const [tab, setTab] = useState('home');
-  const [overlay, setOverlay] = useState(null); // 'transfer' | null
+  // Historial de pantallas: la última es la visible. Permite "Volver" con el
+  // botón de la pantalla, el gesto/botón atrás del teléfono y la flecha del navegador.
+  const ROOT = [{ name: 'home' }];
+  const [stack, setStack] = useState(ROOT);
+  const [dir, setDir] = useState(1); // 1 = avanzar, -1 = volver (sentido de la animación)
+  const stackRef = useRef(stack);
+  stackRef.current = stack;
 
-  const navigate = (name) => {
-    if (TABS.some((t) => t.id === name)) {
-      setOverlay(null);
-      setTab(name);
+  const isTab = (name) => TABS.some((t) => t.id === name);
+  const current = stack[stack.length - 1];
+
+  const navigate = (name, params) => {
+    setDir(1);
+    if (isTab(name)) {
+      setStack(name === 'home' ? ROOT : [...ROOT, { name }]);
     } else {
-      setOverlay(name);
+      setStack((st) => [...st, { name, params }]);
     }
   };
-  const goBack = () => setOverlay(null);
+  // Devuelve true si pudo volver (había adónde).
+  const back = () => {
+    if (stackRef.current.length <= 1) return false;
+    setDir(-1);
+    setStack((st) => st.slice(0, -1));
+    return true;
+  };
+  const goBack = () => {
+    // En web se pasa por el historial del navegador para que todo quede en sincronía.
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.__coopeveGuard) window.history.back();
+    else back();
+  };
 
   const logout = () => {
     setProfile(null);
     setAuthScreen('login');
-    setTab('home');
-    setOverlay(null);
+    setStack(ROOT);
   };
+
+  // Botón "atrás" de Android.
+  useEffect(() => {
+    if (!profile || Platform.OS === 'web') return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', back);
+    return () => sub.remove();
+  }, [profile]);
+
+  // Flecha "atrás" del navegador / gesto de volver en el celular (web).
+  useEffect(() => {
+    if (!profile || Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
+    window.history.pushState({ coopeve: true }, '');
+    window.__coopeveGuard = true;
+    const onPop = () => {
+      if (back()) window.history.pushState({ coopeve: true }, '');
+      else window.__coopeveGuard = false;
+    };
+    window.addEventListener('popstate', onPop);
+    return () => { window.removeEventListener('popstate', onPop); window.__coopeveGuard = false; };
+  }, [profile]);
 
   // --- Inactividad: cualquier toque, tecla o movimiento reinicia el reloj ---
   const lastActive = useRef(Date.now());
@@ -105,31 +152,45 @@ export default function App() {
   }
 
   const renderScreen = () => {
-    if (overlay === 'transfer') return <TransferScreen profile={profile} goBack={goBack} />;
-    if (overlay === 'settings') return <SettingsScreen profile={profile} goBack={goBack} navigate={navigate} />;
-    if (overlay === 'honeydemo') return <HoneyDemoScreen goBack={goBack} />;
-    switch (tab) {
-      case 'movements': return <MovementsScreen profile={profile} />;
-      case 'cards': return <CardsScreen profile={profile} />;
-      case 'more': return <MoreScreen profile={profile} onLogout={logout} navigate={navigate} />;
-      default: return <HomeScreen profile={profile} navigate={navigate} />;
+    const p = current.params || {};
+    const common = { profile, goBack, navigate };
+    // En las pestañas se muestra "Volver" solo si se llegó desde otra pantalla.
+    const tabBack = stack.length > 1 ? goBack : undefined;
+    switch (current.name) {
+      case 'transfer': return <TransferScreen {...common} />;
+      case 'settings': return <SettingsScreen {...common} />;
+      case 'honeydemo': return <HoneyDemoScreen {...common} />;
+      case 'movement': return <MovementDetailScreen {...common} movement={p.movement} />;
+      case 'account': return <AccountScreen {...common} accountId={p.accountId} />;
+      case 'pagomovil': return <PagoMovilScreen {...common} />;
+      case 'pay': return <PayScreen {...common} />;
+      case 'promo': return <PromoScreen {...common} kind={p.kind} />;
+      case 'limits': return <LimitsScreen {...common} cardId={p.cardId} />;
+      case 'profile': return <ProfileScreen {...common} />;
+      case 'help': return <HelpScreen {...common} />;
+      case 'movements': return <MovementsScreen {...common} onBack={tabBack} />;
+      case 'cards': return <CardsScreen {...common} onBack={tabBack} />;
+      case 'more': return <MoreScreen {...common} onBack={tabBack} onLogout={logout} />;
+      default: return <HomeScreen {...common} />;
     }
   };
+  const showTabs = isTab(current.name);
+  const activeTab = showTabs ? current.name : null;
 
   return (
     <WebFrame bg={colors.bg}>
       <View style={{ flex: 1 }} onStartShouldSetResponderCapture={() => { markActive(); return false; }}>
       <StatusBar barStyle="light-content" />
-      {/* Cada cambio de pestana entra con un fundido corto */}
-      <FadeIn key={overlay || tab} style={{ flex: 1 }} offset={8} duration={240}>
+      {/* Cada pantalla entra deslizándose (derecha al avanzar, izquierda al volver) */}
+      <SlideIn key={`${stack.length}-${current.name}`} direction={dir} style={{ flex: 1 }}>
         {renderScreen()}
-      </FadeIn>
+      </SlideIn>
 
       {/* Barra de navegacion inferior (oculta en pantallas superpuestas) */}
-      {!overlay && (
+      {showTabs && (
         <View style={styles.tabBar} accessibilityRole="tablist">
           {TABS.map((t) => {
-            const active = tab === t.id;
+            const active = activeTab === t.id;
             return (
               <Touch
                 key={t.id}
@@ -158,11 +219,11 @@ export default function App() {
 // ancho de un telefono, en lugar de estirarse a toda la pantalla.
 function WebFrame({ bg, children }) {
   if (Platform.OS !== 'web') {
-    return <View style={{ flex: 1, backgroundColor: bg }}>{children}</View>;
+    return <View style={{ flex: 1, backgroundColor: bg }}>{children}<DialogHost /></View>;
   }
   return (
     <View style={styles.webOuter}>
-      <View style={[styles.webInner, { backgroundColor: bg }]}>{children}</View>
+      <View style={[styles.webInner, { backgroundColor: bg }]}>{children}<DialogHost /></View>
     </View>
   );
 }

@@ -6,12 +6,14 @@ import Icon from '../components/Icon';
 import { FadeIn, Snowfall } from '../components/Motion';
 import { Blobs, Lights, CountUp } from '../components/Decor';
 import { isChristmas, xmas, seasonGreeting } from '../season';
-import { formatMoney, relativeDate, greeting } from '../utils';
+import { formatMoney, greeting } from '../utils';
+import MovementRow from '../components/MovementRow';
+import { enrichAll } from '../bankData';
 import { notify } from '../notify';
 
 const QUICK = [
   { id: 'transfer', icon: 'transfer', label: 'Transferir', bg: '#dcfce7', fg: '#15803d' },
-  { id: 'yappy', icon: 'phone', label: 'Yappy', bg: '#e0f2fe', fg: '#0369a1' },
+  { id: 'pagomovil', icon: 'phone', label: 'Pago Móvil', bg: '#e0f2fe', fg: '#0369a1' },
   { id: 'pay', icon: 'receipt', label: 'Pagar', bg: '#fef3c7', fg: '#b45309' },
   { id: 'more', icon: 'menu', label: 'Más', bg: '#f1f5f9', fg: '#334155' },
 ];
@@ -35,7 +37,7 @@ export default function HomeScreen({ profile, navigate }) {
     setTimeout(() => setRefreshing(false), 1200);
   };
   const main = profile.accounts[0];
-  const recent = profile.movements.slice(0, 4);
+  const recent = enrichAll(profile).slice(0, 4);
 
   // Resumen del mes a partir de los movimientos.
   const income = profile.movements.filter((m) => m.amount > 0).reduce((s, m) => s + m.amount, 0);
@@ -43,12 +45,8 @@ export default function HomeScreen({ profile, navigate }) {
 
   const hidden = 'B/. •••••••';
 
-  const onQuick = (id) => {
-    if (id === 'transfer') navigate('transfer');
-    else if (id === 'more') navigate('more');
-    else if (id === 'yappy') notify('Yappy', 'Abriendo Yappy... servicio no disponible en esta versión demo.');
-    else navigate('transfer');
-  };
+  const onQuick = (id) => navigate(id);
+
 
   return (
     <ScrollView
@@ -157,7 +155,7 @@ export default function HomeScreen({ profile, navigate }) {
           <Touch
             style={styles.xmas}
             pressedStyle={{ opacity: 0.9, transform: [{ scale: 0.98 }] }}
-            onPress={() => notify('Coopeve', 'Compras navideñas a 3 meses sin intereses con su tarjeta Coopeve. Aplican restricciones.')}
+            onPress={() => navigate('promo', { kind: 'xmas' })}
             accessibilityLabel={`${seasonGreeting()}. Compras navideñas a 3 meses sin intereses.`}
             hitSlop={0}
           >
@@ -166,7 +164,10 @@ export default function HomeScreen({ profile, navigate }) {
               <Text style={styles.xmasTitle}>¡{seasonGreeting()}, {profile.firstName}!</Text>
               <Text style={styles.xmasSub}>Compras navideñas a 3 meses sin intereses con tu tarjeta Coopeve.</Text>
             </View>
-            <Text style={styles.xmasStar}>{'★\uFE0E'}</Text>
+            <View style={{ alignItems: 'center', marginLeft: 10 }}>
+              <Text style={styles.xmasStar}>{'★\uFE0E'}</Text>
+              <Text style={styles.bannerCta}>Ver más ›</Text>
+            </View>
           </Touch>
         </FadeIn>
       )}
@@ -175,7 +176,7 @@ export default function HomeScreen({ profile, navigate }) {
       <FadeIn delay={christmas ? 300 : 240}>
       <Touch
         style={styles.promo}
-        onPress={() => notify('Coopeve', 'Promoción exclusiva para clientes. Solicite su tarjeta Oro en su sucursal.')}
+        onPress={() => navigate('promo', { kind: 'oro' })}
         accessibilityLabel="Tarjeta Coopeve Oro. Sin anualidad el primer año."
         hitSlop={0}
       >
@@ -191,7 +192,9 @@ export default function HomeScreen({ profile, navigate }) {
       <Text style={styles.sectionTitle}>Mis cuentas</Text>
       {profile.accounts.map((acc, i) => (
         <FadeIn key={acc.id} delay={320 + i * 70}>
-        <View style={[styles.accCard, shadowSoft]}>
+        <Touch style={[styles.accCard, shadowSoft]} onPress={() => navigate('account', { accountId: acc.id })}
+          pressedStyle={{ opacity: 0.85, transform: [{ scale: 0.98 }] }} hitSlop={0}
+          accessibilityLabel={`${acc.type} ${acc.number}. Ver movimientos de la cuenta`}>
           <View style={[styles.accBar, { backgroundColor: (ACC_TINT[acc.id] || ACC_TINT.acc_ahorro).bar }]} />
           <View style={[styles.accIconBox, { backgroundColor: (ACC_TINT[acc.id] || ACC_TINT.acc_ahorro).bg }]}>
             <Icon name={ACC_ICON[acc.id] || 'card'} size={18} />
@@ -201,7 +204,8 @@ export default function HomeScreen({ profile, navigate }) {
             <Text style={styles.accNumber}>{acc.number}</Text>
           </View>
           <Text style={styles.accBalance}>{showBalance ? formatMoney(acc.balance, acc.currency) : hidden}</Text>
-        </View>
+          <Icon name="chevronRight" size={20} color="#94a3b8" style={{ marginLeft: 6 }} />
+        </Touch>
         </FadeIn>
       ))}
 
@@ -214,18 +218,8 @@ export default function HomeScreen({ profile, navigate }) {
       </View>
       <View style={[styles.movBox, shadowSoft]}>
         {recent.map((m, i) => (
-          <View key={m.id} style={[styles.movRow, i < recent.length - 1 && styles.movDivider]}>
-            <View style={[styles.movIcon, { backgroundColor: m.amount < 0 ? colors.redSoft : colors.greenSoft }]}>
-              <Icon name={m.amount < 0 ? 'arrowDown' : 'arrowUp'} size={16} color={m.amount < 0 ? colors.red : colors.green} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.movDesc}>{m.desc}</Text>
-              <Text style={styles.movDate}>{relativeDate(m.date)}</Text>
-            </View>
-            <Text style={[styles.movAmount, { color: m.amount < 0 ? colors.red : colors.green }]}>
-              {formatMoney(m.amount, m.currency)}
-            </Text>
-          </View>
+          <MovementRow key={m.id} m={m} last={i === recent.length - 1}
+            onPress={() => navigate('movement', { movement: m })} />
         ))}
       </View>
     </ScrollView>
@@ -248,7 +242,7 @@ const styles = StyleSheet.create({
   },
   xmasTitle: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
   xmasSub: { color: '#fee2e2', fontSize: 12, marginTop: 4, lineHeight: 17 },
-  xmasStar: { color: xmas.gold, fontSize: 30, marginLeft: 10 },
+  xmasStar: { color: xmas.gold, fontSize: 30 },
   topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 18 },
   hello: { color: colors.onPrimarySoft, fontSize: 15 },
   name: { color: '#fff', fontSize: 24, fontWeight: 'bold' },
@@ -326,7 +320,8 @@ const styles = StyleSheet.create({
   accType: { fontSize: 14, fontWeight: '600', color: colors.text },
   accNumber: { fontSize: 12, color: colors.muted, marginTop: 2 },
   accBalance: { fontSize: 15, fontWeight: 'bold', color: colors.text },
-  movBox: { backgroundColor: '#fff', marginHorizontal: 16, borderRadius: 14, paddingHorizontal: 16 },
+  movBox: { backgroundColor: '#fff', marginHorizontal: 16, borderRadius: 14, overflow: 'hidden' },
+  bannerCta: { color: '#fde68a', fontSize: 11, fontWeight: '800', marginTop: 2 },
   movRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14 },
   movDivider: { borderBottomWidth: 1, borderBottomColor: colors.border },
   movIcon: {

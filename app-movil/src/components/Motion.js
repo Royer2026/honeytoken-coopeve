@@ -139,3 +139,19 @@ export function Snowfall({ count = 16, style }) {
     </View>
   );
 }
+
+// Transición entre pantallas: entra deslizándose desde la derecha (avanzar)
+// o desde la izquierda (volver), con un fundido.
+export function SlideIn({ direction = 1, style, children }) {
+  const reduced = useReducedMotion();
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (reduced) { v.setValue(1); return undefined; }
+    const anim = Animated.timing(v, { toValue: 1, duration: 280, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE });
+    anim.start();
+    return () => anim.stop();
+  }, [reduced]);
+  const translateX = v.interpolate({ inputRange: [0, 1], outputRange: [direction * 46, 0] });
+  const opacity = v.interpolate({ inputRange: [0, 0.6, 1], outputRange: [0, 1, 1] });
+  return <Animated.View style={[style, { opacity, transform: [{ translateX }] }]}>{children}</Animated.View>;
+}

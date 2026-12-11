@@ -5,6 +5,7 @@ import {
 } from 'react-native';
 import { colors, shadow, touchMin } from '../theme';
 import Touch from '../components/Touch';
+import Logo from '../components/Logo';
 import Icon from '../components/Icon';
 import { FadeIn, Snowfall } from '../components/Motion';
 import { Blobs, Lights } from '../components/Decor';
@@ -69,13 +70,7 @@ export default function LoginScreen({ onLogin, onGoRegister }) {
       {christmas && <Lights count={16} style={styles.lights} />}
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <FadeIn style={styles.brandBox} offset={-10}>
-          <View style={styles.logoRing} accessibilityElementsHidden importantForAccessibility="no">
-            <View style={styles.logoCircle}>
-              <Text style={styles.logoIcon}>C</Text>
-            </View>
-          </View>
-          <Text style={styles.brand}>Coopeve</Text>
-          <Text style={styles.brandSub}>Banca en Línea</Text>
+          <Logo size={78} subtitle="Banca en Línea" />
           {christmas && <Text style={styles.season}>{'❄\uFE0E'}  {seasonGreeting()}  {'❄\uFE0E'}</Text>}
         </FadeIn>
 

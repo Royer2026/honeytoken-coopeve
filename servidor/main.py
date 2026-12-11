@@ -263,7 +263,7 @@ BASE_MOVEMENTS = [
     {"id": 1, "desc": "Supermercado Super 99", "days_ago": 0, "amount": -84.60, "currency": "PAB", "category": "Compras"},
     {"id": 2, "desc": "Pago salario Coopeve S.A.", "days_ago": 1, "amount": 1850.00, "currency": "PAB", "category": "Ingreso"},
     {"id": 3, "desc": "Netflix", "days_ago": 2, "amount": -12.99, "currency": "USD", "category": "Suscripciones"},
-    {"id": 4, "desc": "Transferencia Yappy", "days_ago": 3, "amount": -45.00, "currency": "PAB", "category": "Transferencia"},
+    {"id": 4, "desc": "Pago Móvil a Luis Pérez", "days_ago": 3, "amount": -45.00, "currency": "PAB", "category": "Pago Móvil"},
     {"id": 5, "desc": "Gasolinera Terpel", "days_ago": 5, "amount": -30.00, "currency": "PAB", "category": "Combustible"},
     {"id": 6, "desc": "Depósito en efectivo", "days_ago": 9, "amount": 500.00, "currency": "PAB", "category": "Ingreso"},
     {"id": 7, "desc": "Farmacia Arrocha", "days_ago": 12, "amount": -27.35, "currency": "PAB", "category": "Salud"},

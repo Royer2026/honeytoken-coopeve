@@ -4,23 +4,20 @@ import { colors, shadow, touchMin } from '../theme';
 import Touch from '../components/Touch';
 import Icon from '../components/Icon';
 import { Blobs } from '../components/Decor';
-import { notify } from '../notify';
+import { toast } from '../notify';
+import { fullCardNumber, cardCvv } from '../bankData';
 
 const cardColor = (i) => (i % 2 === 0 ? colors.primaryDark : colors.slate);
 
-export default function CardsScreen({ profile }) {
+export default function CardsScreen({ profile, navigate, onBack }) {
   // Estado por tarjeta: congelada y numero revelado.
   const [frozen, setFrozen] = useState({});
   const [revealed, setRevealed] = useState({});
 
   const toggleFreeze = (id) => {
-    setFrozen((s) => {
-      const next = { ...s, [id]: !s[id] };
-      notify('Coopeve', next[id]
-        ? 'Tarjeta congelada. No se podrán realizar consumos hasta reactivarla.'
-        : 'Tarjeta reactivada correctamente.');
-      return next;
-    });
+    const willFreeze = !frozen[id];
+    setFrozen((s) => ({ ...s, [id]: willFreeze }));
+    toast(willFreeze ? 'Tarjeta congelada: no se aceptarán consumos.' : 'Tarjeta reactivada correctamente.', willFreeze ? 'snow' : 'check');
   };
   const toggleReveal = (id) => setRevealed((s) => ({ ...s, [id]: !s[id] }));
 
@@ -28,13 +25,19 @@ export default function CardsScreen({ profile }) {
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={styles.header}>
         <Blobs variant="header" />
+        {onBack && (
+          <Touch onPress={onBack} style={styles.back} accessibilityLabel="Volver" pressedStyle={{ opacity: 0.6 }}>
+            <Icon name="chevronLeft" size={24} color="#fff" style={{ marginTop: -2 }} />
+            <Text style={styles.backTxt}>Volver</Text>
+          </Touch>
+        )}
         <Text style={styles.title}>Mis tarjetas</Text>
       </View>
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 56 }}>
         {profile.cards.map((c, i) => {
           const isFrozen = frozen[c.id];
           const isRevealed = revealed[c.id];
-          const number = isRevealed ? c.number : '•••• •••• •••• ' + c.number.slice(-4);
+          const number = isRevealed ? fullCardNumber(c) : '•••• •••• •••• ' + c.number.slice(-4);
           return (
             <View key={c.id} style={{ marginBottom: 18 }}>
               <View style={[styles.card, { backgroundColor: cardColor(i) }, shadow, isFrozen && { opacity: 0.55 }]}>
@@ -54,8 +57,8 @@ export default function CardsScreen({ profile }) {
                     <Text style={styles.cardMetaValue}>{c.expiry}</Text>
                   </View>
                   <View>
-                    <Text style={styles.cardMetaLabel}>Tipo</Text>
-                    <Text style={styles.cardMetaValue}>{c.type}</Text>
+                    <Text style={styles.cardMetaLabel}>{isRevealed ? 'CVV' : 'Tipo'}</Text>
+                    <Text style={styles.cardMetaValue}>{isRevealed ? cardCvv(c) : c.type}</Text>
                   </View>
                 </View>
                 {isFrozen && (
@@ -85,11 +88,11 @@ export default function CardsScreen({ profile }) {
                 </Touch>
                 <Touch
                   style={styles.ctrl}
-                  onPress={() => notify('Coopeve', 'Configuración de límites: función no disponible en esta versión.')}
+                  onPress={() => navigate('limits', { cardId: c.id })}
                   accessibilityLabel="Límites de la tarjeta"
                   hitSlop={0}
                 >
-                  <Icon name="settings" size={18} color={colors.primary} />
+                  <Icon name="limits" size={18} color={colors.primary} />
                   <Text style={styles.ctrlTxt}>Límites</Text>
                 </Touch>
               </View>
@@ -102,13 +105,18 @@ export default function CardsScreen({ profile }) {
 }
 
 const styles = StyleSheet.create({
-  header: { backgroundColor: colors.primary, overflow: 'hidden', borderBottomLeftRadius: 24, borderBottomRightRadius: 24, paddingTop: 54, paddingHorizontal: 20, paddingBottom: 20 },
+  header: { backgroundColor: colors.primary, overflow: 'hidden', borderBottomLeftRadius: 24, borderBottomRightRadius: 24, paddingTop: 48, paddingHorizontal: 20, paddingBottom: 20 },
+  back: {
+    flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', minHeight: touchMin, marginLeft: -6,
+    paddingHorizontal: 6, paddingRight: 12, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.14)', marginBottom: 6,
+  },
+  backTxt: { color: '#fff', fontSize: 15, fontWeight: '600' },
   title: { color: '#fff', fontSize: 26, fontWeight: '800' },
   card: { borderRadius: 20, padding: 22, minHeight: 196, justifyContent: 'space-between', overflow: 'hidden' },
   cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   cardName: { color: '#fff', fontSize: 16, fontWeight: '600' },
   cardBrand: { color: '#fff', fontSize: 16, fontWeight: 'bold', fontStyle: 'italic' },
-  cardNumber: { color: '#fff', fontSize: 20, letterSpacing: 2, marginVertical: 24 },
+  cardNumber: { color: '#fff', fontSize: 20, letterSpacing: 2, marginVertical: 24, fontVariant: ['tabular-nums'] },
   cardBottom: { flexDirection: 'row', justifyContent: 'space-between' },
   cardMetaLabel: { color: '#d7e0ea', fontSize: 11 },
   cardMetaValue: { color: '#fff', fontSize: 13, marginTop: 2, fontWeight: '500' },
