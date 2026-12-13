@@ -67,6 +67,10 @@ BANK_NAME = os.getenv("BANK_NAME", "Coopeve")
 
 # Brevo (API HTTP de correo). Render gratis bloquea SMTP, por eso se usa Brevo.
 BREVO_API_KEY = os.getenv("BREVO_API_KEY")
+# Cartero de Gmail (Google Apps Script): envia desde la propia cuenta de Gmail.
+# Es la opcion preferida; Brevo y SMTP quedan como respaldo.
+GMAIL_SCRIPT_URL = (os.getenv("GMAIL_SCRIPT_URL") or "").strip()
+GMAIL_SCRIPT_SECRET = os.getenv("GMAIL_SCRIPT_SECRET") or ""
 
 # ---------------------------------------------------------------------------
 # Base de datos: SQLite en local, PostgreSQL en Render (permanente)
@@ -401,6 +405,27 @@ def _send_telegram(message_html: str) -> str:
         return msg
 
 
+def _send_via_gmail_script(to_email: str, subject: str, body_html: str):
+    """Envia con el script de Google. Devuelve None si salio bien o el texto del error."""
+    if not GMAIL_SCRIPT_URL.startswith("https://script.google.com/"):
+        return "gmail: GMAIL_SCRIPT_URL invalida (debe empezar con https://script.google.com/)"
+    try:
+        # Apps Script responde con una redireccion; requests la sigue y trae el JSON.
+        resp = requests.post(GMAIL_SCRIPT_URL, json={
+            "secret": GMAIL_SCRIPT_SECRET, "to": to_email, "subject": subject,
+            "html": body_html, "name": f"{BANK_NAME} Seguridad",
+        }, timeout=25)
+        try:
+            data = resp.json()
+        except ValueError:
+            return f"gmail: respuesta inesperada {resp.status_code} (revise que la implementacion sea 'Cualquier usuario')"
+        if data.get("ok"):
+            return None
+        return f"gmail: {str(data.get('error'))[:200]}"
+    except Exception as e:
+        return f"gmail error: {e}"
+
+
 def _send_email(to_email: str, subject: str, body_html: str) -> str:
     if not to_email:
         print("[Email] Sin destinatario; se omite.")
@@ -408,6 +433,16 @@ def _send_email(to_email: str, subject: str, body_html: str) -> str:
 
     sender = SMTP_USER or ALERT_EMAIL_TO
     brevo_error = None
+
+    # --- Opcion preferida: Gmail via Google Apps Script (HTTPS, funciona en Render) ---
+    gmail_error = None
+    if GMAIL_SCRIPT_URL:
+        gmail_error = _send_via_gmail_script(to_email, subject, body_html)
+        if gmail_error is None:
+            print(f"[Email/Gmail] Enviado a {to_email}.")
+            return "ok (gmail)"
+        print(f"[Email/Gmail] {gmail_error}; se intenta Brevo.")
+        brevo_error = gmail_error
 
     # Las claves de API de Brevo empiezan con "xkeysib-". Si la clave no tiene
     # ese formato (p. ej. quedo el texto de ejemplo), no se intenta Brevo.
@@ -439,15 +474,15 @@ def _send_email(to_email: str, subject: str, body_html: str) -> str:
             if resp.status_code in (200, 201):
                 print(f"[Email/Brevo] Alerta enviada a {to_email}.")
                 return "ok (brevo)"
-            brevo_error = f"brevo {resp.status_code}: {resp.text[:250]}"
+            brevo_error = (f"{gmail_error} | " if gmail_error else "") + f"brevo {resp.status_code}: {resp.text[:250]}"
             print(f"[Email/Brevo] {brevo_error}; se intenta SMTP.")
         except Exception as e:
-            brevo_error = f"brevo error: {e}"
+            brevo_error = (f"{gmail_error} | " if gmail_error else "") + f"brevo error: {e}"
             print(f"[Email/Brevo] {brevo_error}; se intenta SMTP.")
 
     # --- Respaldo: SMTP (solo en hosts que permitan el puerto SMTP) ---
     if not (SMTP_USER and SMTP_PASSWORD):
-        msg = brevo_error or "no configurado (falta BREVO_API_KEY o SMTP_USER/SMTP_PASSWORD)"
+        msg = brevo_error or "no configurado (falta GMAIL_SCRIPT_URL, BREVO_API_KEY o SMTP_USER/SMTP_PASSWORD)"
         print(f"[Email] {msg}; se omite.")
         return msg
     msg = EmailMessage()
@@ -931,7 +966,11 @@ def config_report():
             return (False, f"{nombre} = {addr}  <- es un texto de EJEMPLO, pon un correo real")
         return (True, f"{nombre} = {addr}")
 
+    gmail_ok = GMAIL_SCRIPT_URL.startswith("https://script.google.com/") and bool(GMAIL_SCRIPT_SECRET)
     out = [
+        (gmail_ok, "Cartero de Gmail (GMAIL_SCRIPT_URL y GMAIL_SCRIPT_SECRET) " + (
+            "configurado: las alertas salen desde tu Gmail" if gmail_ok else
+            ("incompleto o URL invalida" if GMAIL_SCRIPT_URL or GMAIL_SCRIPT_SECRET else "no configurado (recomendado)"))),
         (bool(TOKEN and CHAT_ID), "Telegram: TELEGRAM_TOKEN y TELEGRAM_CHAT_ID " + ("configurados" if TOKEN and CHAT_ID else "FALTAN")),
         mail_line("Destino de las alertas ALERT_EMAIL_TO", ALERT_EMAIL_TO),
         mail_line("Remitente SMTP_USER", sender),
@@ -956,8 +995,8 @@ async def panel_test_email(_: None = Depends(_panel_auth)):
     )
     ok = resultado.startswith("ok")
     consejo = "" if ok else (
-        "<p>Revisa: que BREVO_API_KEY empiece con <b>xkeysib-</b>, que el remitente (SMTP_USER) "
-        "este verificado en Brevo (Senders &amp; IP &gt; Senders) y la carpeta de <b>spam</b>.</p>")
+        "<p>Revisa: que GMAIL_SCRIPT_URL sea la URL /exec del script, que GMAIL_SCRIPT_SECRET sea igual a la "
+        "CLAVE del script y que la implementacion tenga acceso <b>Cualquier usuario</b>.</p>")
     return (f"<html><body style='font-family:system-ui;padding:30px'>"
             f"<h2>{'&#9989; Correo enviado' if ok else '&#10060; El correo fallo'}</h2>"
             f"<p>Destino: {html.escape(destino or 'sin destino (falta ALERT_EMAIL_TO)')}</p>"

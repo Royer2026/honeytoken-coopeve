@@ -22,6 +22,11 @@ services:
         sync: false
       - key: BREVO_API_KEY
         sync: false
+      # Cartero de Gmail (Google Apps Script): ver servidor/google-apps-script/Codigo.gs
+      - key: GMAIL_SCRIPT_URL
+        sync: false
+      - key: GMAIL_SCRIPT_SECRET
+        sync: false
       # Valores no secretos:
       - key: SMTP_HOST
         value: smtp.gmail.com

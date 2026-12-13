@@ -24,6 +24,7 @@ import main  # noqa: E402
 
 main.geo_lookup = lambda ip: {"city": "Ciudad Prueba", "region": None, "country": "Panamá", "isp": "ISP Prueba"}
 main._send_telegram = lambda msg: "ok"            # simula entrega correcta
+_ENVIO_REAL = main._send_email
 main._send_email = lambda *a, **k: "no configurado"
 
 PANEL = {"authorization": "Basic " + base64.b64encode(b"seguridad:clave-de-prueba").decode()}
@@ -208,6 +209,32 @@ def _():
     lineas = b.strip().splitlines()
     assert lineas[0].lstrip("﻿").startswith("id,"), "encabezado incorrecto"
     assert len(lineas) > 1, "csv vacio"
+
+
+@prueba("Correo", "Cartero de Gmail: envía, rechaza clave incorrecta y pasa a Brevo si falla")
+def _():
+    class Resp:
+        def __init__(self, data, status=200):
+            self._d, self.status_code = data, status
+        def json(self):
+            return self._d
+    enviados = []
+    original_post, original_send = main.requests.post, main._send_email
+    main._send_email = _ENVIO_REAL
+    try:
+        main.GMAIL_SCRIPT_URL, main.GMAIL_SCRIPT_SECRET = "https://script.google.com/macros/s/x/exec", "clave"
+        main.BREVO_API_KEY = ""
+        main.requests.post = lambda url, json=None, **k: (enviados.append(json), Resp({"ok": True}))[1]
+        assert main._send_email("a@b.com", "Asunto", "<p>hola</p>") == "ok (gmail)"
+        assert enviados[0]["secret"] == "clave" and enviados[0]["to"] == "a@b.com"
+        main.requests.post = lambda url, json=None, **k: Resp({"ok": False, "error": "clave incorrecta"})
+        r = main._send_email("a@b.com", "Asunto", "<p>hola</p>")
+        assert "clave incorrecta" in r and not r.startswith("ok"), r
+        main.GMAIL_SCRIPT_URL = "https://evil.example.com/exec"
+        assert "invalida" in main._send_email("a@b.com", "Asunto", "x")
+    finally:
+        main.requests.post, main._send_email = original_post, original_send
+        main.GMAIL_SCRIPT_URL = main.GMAIL_SCRIPT_SECRET = ""
 
 
 if __name__ == "__main__":
