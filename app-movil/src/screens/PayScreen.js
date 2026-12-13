@@ -17,15 +17,24 @@ const SERVICES = [
   { id: 'tarjeta', icon: 'card', name: 'Tarjeta Coopeve Oro', company: 'Pago mínimo', due: 120.0, bg: '#fee2e2' },
 ];
 
-export default function PayScreen({ profile, goBack, navigate }) {
+export default function PayScreen({ profile, goBack, navigate, onTx }) {
   const [svc, setSvc] = useState(null);
   const [contract, setContract] = useState('');
   const [amount, setAmount] = useState('');
   const [state, setState] = useState('form'); // form | paying | done
   const [receipt, setReceipt] = useState(null);
   const from = profile.accounts[0];
+  const tc = (profile.debts || []).find((d) => d.kind === 'credit');
+  // La tarjeta muestra lo que realmente se debe (pago mínimo de su perfil).
+  const services = SERVICES
+    .map((s) => (s.id === 'tarjeta' && tc ? { ...s, due: tc.min_payment, owed: -tc.balance } : s))
+    .filter((s) => s.id !== 'tarjeta' || !tc || tc.balance < 0);
 
-  const choose = (s) => { setSvc(s); setAmount(s.due.toFixed(2)); setContract(s.id === 'tarjeta' ? '5312 •••• 2043' : ''); setState('form'); };
+  const choose = (s) => {
+    setSvc(s); setAmount(s.due.toFixed(2));
+    setContract(s.id === 'tarjeta' ? (tc ? tc.number.replace(/\*/g, '•') : '5312 •••• 2043') : '');
+    setState('form');
+  };
 
   const pay = () => {
     const n = parseFloat(amount) || 0;
@@ -35,8 +44,20 @@ export default function PayScreen({ profile, goBack, navigate }) {
     }
     if (n <= 0) { notify('Monto requerido', 'Indique el monto a pagar.'); return; }
     if (n > from.balance) { notify('Fondos insuficientes', 'El monto supera el saldo disponible.'); return; }
+    if (svc.owed != null && n > svc.owed) {
+      notify('Monto mayor a la deuda', `Su tarjeta tiene un saldo de ${formatMoney(svc.owed)}. No puede pagar más de eso.`);
+      return;
+    }
     setState('paying');
-    setTimeout(() => { setReceipt({ ref: refNumber(), stamp: receiptStamp(), n }); setState('done'); }, 1400);
+    setTimeout(() => {
+      if (onTx) {
+        onTx(svc.id === 'tarjeta' && tc
+          ? { amount: n, desc: 'Pago Tarjeta de Crédito Coopeve Oro', category: 'Tarjeta', debt_id: tc.id }
+          : { amount: n, desc: `${svc.company} - ${svc.name}`, category: 'Servicios' });
+      }
+      setReceipt({ ref: refNumber(), stamp: receiptStamp(), n });
+      setState('done');
+    }, 1400);
   };
 
   if (svc && state === 'done') {
@@ -95,7 +116,7 @@ export default function PayScreen({ profile, goBack, navigate }) {
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <ScreenHeader title="Pagar servicios" sub="Luz, agua, internet, celular y tarjetas" onBack={goBack} onHome={() => navigate('home')} />
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
-        {SERVICES.map((s, i) => (
+        {services.map((s, i) => (
           <FadeIn key={s.id} delay={i * 60}>
             <Touch style={[styles.svc, shadowSoft]} onPress={() => choose(s)} hitSlop={0}
               pressedStyle={{ opacity: 0.85, transform: [{ scale: 0.98 }] }} accessibilityLabel={`Pagar ${s.name}`}>

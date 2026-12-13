@@ -121,6 +121,33 @@ def _():
     assert p1["movements"] and all("date" in m for m in p1["movements"]), "movimientos sin fecha"
 
 
+@prueba("RF-03", "Los pagos descuentan del saldo, abonan la deuda y quedan guardados")
+def _():
+    datos = {"full_name": "Pago Prueba", "username": "pagador1", "email": "p@example.com", "password": "Segura#2026"}
+    p = json.loads(call("POST", "/register", datos, ip=nueva_ip())[1])["profile"]
+    tok = {"authorization": "Bearer " + p["session"]}
+    ahorro = p["accounts"][0]["balance"]
+    monto = round(min(10.0, ahorro / 2), 2)
+    s, b, _h = call("POST", "/tx", {"amount": monto, "desc": "Pago Móvil a Luis", "category": "Pago Móvil"}, headers=tok)
+    assert s == 200, f"/tx dio {s}: {b}"
+    p2 = json.loads(b)["profile"]
+    assert abs(p2["accounts"][0]["balance"] - round(ahorro - monto, 2)) < 0.001, "no desconto del saldo"
+    assert p2["movements"][0]["desc"] == "Pago Móvil a Luis" and p2["movements"][0]["amount"] == -monto
+    tc = next(d for d in p2["debts"] if d["kind"] == "credit")
+    abono = round(min(5.0, -tc["balance"], p2["accounts"][0]["balance"]), 2)
+    s, b, _h = call("POST", "/tx", {"amount": abono, "desc": "Pago tarjeta", "category": "Tarjeta", "debt_id": tc["id"]}, headers=tok)
+    tc2 = next(d for d in json.loads(b)["profile"]["debts"] if d["kind"] == "credit")
+    assert abs(tc2["balance"] - round(tc["balance"] + abono, 2)) < 0.001, "no abono a la tarjeta"
+    s, b, _h = call("POST", "/login", {"username": "pagador1", "password": "Segura#2026"}, ip=nueva_ip())
+    p3 = json.loads(b)["profile"]
+    assert abs(p3["accounts"][0]["balance"] - round(ahorro - monto - abono, 2)) < 0.001, "el pago no quedo guardado"
+    s, b, _h = call("POST", "/tx", {"amount": 10 ** 5, "desc": "x", "category": "x"},
+                    headers={"authorization": "Bearer " + p3["session"]})
+    assert s == 400, f"permitio pagar sin fondos ({s})"
+    s, _b, _h = call("POST", "/tx", {"amount": 1, "desc": "x", "category": "x"}, headers={"authorization": "Bearer falso"})
+    assert s == 401, f"token falso dio {s}"
+
+
 @prueba("RF-02", "Dos cuentas nuevas reciben saldos distintos")
 def _():
     saldos = []

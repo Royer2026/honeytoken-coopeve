@@ -55,6 +55,19 @@ export async function register(fullName, email, username, password) {
   return data.profile;
 }
 
+// Guarda un pago en el servidor (descuenta del saldo). Devuelve el perfil actualizado.
+export async function postTx(session, tx) {
+  const res = await fetch(`${SERVER_URL}/tx`, {
+    method: 'POST',
+    headers: { ...COMMON_HEADERS, Authorization: `Bearer ${session}` },
+    body: JSON.stringify(tx),
+  });
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* sin cuerpo */ }
+  if (!res.ok) throw new Error(data.detail || `Error del servidor (${res.status}).`);
+  return data.profile;
+}
+
 // Dispara el honeytoken: captura GPS + dispositivo y avisa al servidor.
 // alertEmail = correo del usuario logueado (a donde llega la alerta).
 // Se envia aunque el usuario niegue el GPS (igual se captura IP y dispositivo).

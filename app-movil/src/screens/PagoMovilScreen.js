@@ -50,7 +50,7 @@ function FakeQR({ seedText, size = 200 }) {
   );
 }
 
-export default function PagoMovilScreen({ profile, goBack, navigate }) {
+export default function PagoMovilScreen({ profile, goBack, navigate, onTx }) {
   const [mode, setMode] = useState('send'); // send | receive
   const [step, setStep] = useState('form'); // form | confirm | sending | done
   const [phone, setPhone] = useState('');
@@ -80,7 +80,11 @@ export default function PagoMovilScreen({ profile, goBack, navigate }) {
 
   const send = () => {
     setStep('sending');
-    setTimeout(() => { setReceipt({ ref: refNumber(), stamp: receiptStamp() }); setStep('done'); }, 1500);
+    setTimeout(() => {
+      onTx && onTx({ amount: amountNum, desc: `Pago Móvil a ${toName}`.slice(0, 120), category: 'Pago Móvil' });
+      setReceipt({ ref: refNumber(), stamp: receiptStamp() });
+      setStep('done');
+    }, 1500);
   };
 
   const reset = () => { setStep('form'); setPhone(''); setContact(null); setAmount(''); setNote(''); };

@@ -17,8 +17,8 @@ const BENEFICIARIES = [
   { id: 'b3', name: 'Comercial Delta S.A.', acc: '04-02-0000-119833' },
 ];
 
-export default function TransferScreen({ profile, goBack }) {
-  const [from] = useState(profile.accounts[0]);
+export default function TransferScreen({ profile, goBack, onTx }) {
+  const from = profile.accounts[0];
   const [to, setTo] = useState('');
   const [name, setName] = useState('');
   const [amount, setAmount] = useState('');
@@ -89,6 +89,7 @@ export default function TransferScreen({ profile, goBack }) {
     }
     setStep('processing');
     setTimeout(() => {
+      onTx && onTx({ amount: amountNum, desc: `Transferencia a ${name || to}`.slice(0, 120), category: 'Transferencia' });
       setReceipt({ ref: refNumber(), stamp: receiptStamp() });
       setStep('done');
     }, 1800);

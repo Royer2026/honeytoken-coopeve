@@ -24,6 +24,8 @@ import PayScreen from './src/screens/PayScreen';
 import PromoScreen from './src/screens/PromoScreen';
 import LimitsScreen from './src/screens/LimitsScreen';
 import DebtScreen from './src/screens/DebtScreen';
+import { applyTxLocal } from './src/bankData';
+import { postTx } from './src/api';
 import ProfileScreen from './src/screens/ProfileScreen';
 import HelpScreen from './src/screens/HelpScreen';
 import { currentTrapPath } from './src/webTrap';
@@ -74,6 +76,24 @@ export default function App() {
     // En web se pasa por el historial del navegador para que todo quede en sincronía.
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.__coopeveGuard) window.history.back();
     else back();
+  };
+
+  // Pago: descuenta del saldo al instante y, si la cuenta está registrada, lo guarda
+  // en el servidor (así el saldo sigue igual al volver a entrar).
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const onTx = async (tx) => {
+    const before = profileRef.current;
+    setProfile(applyTxLocal(before, tx));
+    if (!before.session) return true;
+    try {
+      const saved = await postTx(before.session, tx);
+      if (saved) setProfile(saved);
+      return true;
+    } catch (e) {
+      notify('Pago no guardado', `${e.message} El saldo puede no coincidir al volver a entrar.`);
+      return false;
+    }
   };
 
   const logout = () => {
@@ -154,7 +174,7 @@ export default function App() {
 
   const renderScreen = () => {
     const p = current.params || {};
-    const common = { profile, goBack, navigate };
+    const common = { profile, goBack, navigate, onTx };
     // En las pestañas se muestra "Volver" solo si se llegó desde otra pantalla.
     const tabBack = stack.length > 1 ? goBack : undefined;
     switch (current.name) {

@@ -139,6 +139,7 @@ class User(Base):
     # Perfil bancario ficticio generado al azar al registrarse (JSON). Se guarda
     # para que la cuenta muestre siempre los mismos saldos, deudas y tarjetas.
     profile_json = Column(Text)
+    session_hash = Column(String)   # sha256 del token de sesion (para guardar pagos)
 
 
 
@@ -224,11 +225,13 @@ def _migrate_user_columns():
         insp = inspect(engine)
         if "users" not in insp.get_table_names():
             return
-        if "profile_json" in {c["name"] for c in insp.get_columns("users")}:
-            return
+        existentes = {c["name"] for c in insp.get_columns("users")}
+        nuevas = {"profile_json": "TEXT", "session_hash": "VARCHAR"}
         with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE users ADD COLUMN profile_json TEXT"))
-        print("[DB] Columna users.profile_json agregada.")
+            for col, tipo in nuevas.items():
+                if col not in existentes:
+                    conn.execute(text(f"ALTER TABLE users ADD COLUMN {col} {tipo}"))
+                    print(f"[DB] Columna users.{col} agregada.")
     except Exception as e:
         print(f"[DB] No se pudo migrar users: {e}")
 
@@ -455,6 +458,8 @@ def generate_profile(rng: random.Random = None) -> dict:
     movs.sort(key=lambda m: m["days_ago"])
     for i, m in enumerate(movs, 1):
         m["id"] = i
+        # Fecha fija: los movimientos no "se mueven" con los dias, como en un banco real.
+        m["date"] = (hoy - datetime.timedelta(days=m.pop("days_ago"))).isoformat()
     return {"accounts": accounts, "debts": debts, "cards": cards, "movements": movs}
 
 
@@ -463,8 +468,10 @@ def _dated_movements(movs: list) -> list:
     out = []
     for m in movs:
         item = {k: v for k, v in m.items() if k != "days_ago"}
-        item["date"] = (hoy - datetime.timedelta(days=m.get("days_ago", 0))).isoformat()
+        if "date" not in item:   # perfiles guardados antes de usar fechas fijas
+            item["date"] = (hoy - datetime.timedelta(days=m.get("days_ago", 0))).isoformat()
         out.append(item)
+    out.sort(key=lambda m: (m["date"], m.get("id", 0)), reverse=True)
     return out
 
 
@@ -485,6 +492,20 @@ def user_profile_data(user) -> dict:
     finally:
         db.close()
     return data
+
+
+def _new_session(user_id: int) -> str:
+    """Crea un token de sesion para el usuario y guarda solo su hash."""
+    token = secrets.token_urlsafe(32)
+    db = SessionLocal()
+    try:
+        u = db.get(User, user_id)
+        if u:
+            u.session_hash = hashlib.sha256(token.encode()).hexdigest()
+            db.commit()
+    finally:
+        db.close()
+    return token
 
 
 def build_profile(full_name: str, email: str, data: dict = None) -> dict:
@@ -916,18 +937,22 @@ async def register(data: RegisterData):
         if existing:
             raise HTTPException(status_code=409, detail="Ese usuario ya existe.")
         perfil = generate_profile()
-        db.add(User(
+        nuevo = User(
             username=username,
             email=data.email.strip(),
             password=hash_password(data.password),
             full_name=data.full_name.strip(),
             profile_json=json.dumps(perfil, ensure_ascii=False),
-        ))
+        )
+        db.add(nuevo)
         db.commit()
+        user_id = nuevo.id
     finally:
         db.close()
     # Auto-login: devolvemos el perfil ya listo
-    return {"status": "success", "profile": build_profile(data.full_name, data.email, perfil)}
+    profile = build_profile(data.full_name, data.email, perfil)
+    profile["session"] = _new_session(user_id)
+    return {"status": "success", "profile": profile}
 
 
 @app.post("/login")
@@ -954,9 +979,86 @@ async def login(creds: LoginData, request: Request, background_tasks: Background
     finally:
         db.close()
     if user and check_password(creds.password, user.password):
-        return {"status": "success", "profile": build_profile(user.full_name, user.email, user_profile_data(user))}
+        profile = build_profile(user.full_name, user.email, user_profile_data(user))
+        profile["session"] = _new_session(user.id)
+        return {"status": "success", "profile": profile}
 
     raise HTTPException(status_code=401, detail="Usuario o contrasena incorrectos")
+
+
+# ---------------------------------------------------------------------------
+# Pagos: descuentan del saldo y quedan guardados en el perfil del usuario
+# ---------------------------------------------------------------------------
+class TxData(BaseModel):
+    amount: float = Field(gt=0, le=100000)
+    desc: str = Field(max_length=120)
+    category: str = Field(max_length=40)
+    account: Optional[str] = Field(default=None, max_length=40)   # cuenta de origen
+    debt_id: Optional[str] = Field(default=None, max_length=40)   # prestamo o tarjeta que se abona
+
+
+def apply_tx(data: dict, tx: TxData) -> dict:
+    """Aplica un pago al perfil (dict). Lanza HTTPException si no se puede."""
+    amount = round(tx.amount, 2)
+    accounts = data.get("accounts", [])
+    acc = next((a for a in accounts if a["id"] == (tx.account or "acc_ahorro")), None) or (accounts[0] if accounts else None)
+    if not acc or acc.get("currency", "PAB") != "PAB":
+        raise HTTPException(status_code=400, detail="Cuenta de origen invalida.")
+    if amount > round(acc["balance"], 2):
+        raise HTTPException(status_code=400, detail="Fondos insuficientes.")
+    debt = None
+    if tx.debt_id:
+        debt = next((d for d in data.get("debts", []) if d["id"] == tx.debt_id), None)
+        if not debt:
+            raise HTTPException(status_code=400, detail="Deuda no encontrada.")
+        if amount > round(-debt["balance"], 2) + 0.005:
+            raise HTTPException(status_code=400, detail="El monto supera lo adeudado.")
+    acc["balance"] = round(acc["balance"] - amount, 2)
+    if debt:
+        debt["balance"] = round(min(0.0, debt["balance"] + amount), 2)
+        if debt["kind"] == "credit":
+            debt["available"] = round(debt["limit"] + debt["balance"], 2)
+            debt["min_payment"] = round(max(25.0, -debt["balance"] * 0.03), 2) if debt["balance"] < 0 else 0.0
+            for c in data.get("cards", []):
+                if c.get("type") == "Credito":
+                    c["balance"] = debt["balance"]
+        elif amount >= debt.get("monthly_payment", 0) - 0.005:
+            debt["paid_installments"] = min(debt["term_months"], debt["paid_installments"] + 1)
+            try:
+                due = datetime.date.fromisoformat(debt["next_due"])
+                y, m = (due.year + 1, 1) if due.month == 12 else (due.year, due.month + 1)
+                debt["next_due"] = due.replace(year=y, month=m, day=min(due.day, 28)).isoformat()
+            except (KeyError, ValueError):
+                pass
+    hoy = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).date().isoformat()
+    movs = data.setdefault("movements", [])
+    movs.append({"id": max([m.get("id", 0) for m in movs] + [0]) + 1, "desc": tx.desc.strip()[:120] or "Pago",
+                 "date": hoy, "amount": -amount, "currency": "PAB", "category": tx.category.strip()[:40],
+                 "account": acc["id"]})
+    return data
+
+
+@app.post("/tx")
+async def transaction(tx: TxData, request: Request):
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="Sesion requerida.")
+    h = hashlib.sha256(token.encode()).hexdigest()
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.session_hash == h).first()
+        if not user:
+            raise HTTPException(status_code=401, detail="Sesion vencida.")
+        data = json.loads(user.profile_json) if user.profile_json else generate_profile()
+        data = apply_tx(data, tx)
+        user.profile_json = json.dumps(data, ensure_ascii=False)
+        db.commit()
+        profile = build_profile(user.full_name, user.email, data)
+    finally:
+        db.close()
+    profile["session"] = token
+    return {"status": "success", "profile": profile}
 
 
 PRUEBA_PREFIX = "Prueba_Controlada"

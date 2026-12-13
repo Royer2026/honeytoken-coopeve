@@ -92,3 +92,33 @@ export function cardCvv(card) {
   const r = seed(parseInt((card.number || '').replace(/\D/g, '').slice(-4) || '1', 10) + 3);
   return String(Math.floor(r() * 900) + 100);
 }
+
+// Aplica un pago al perfil en el teléfono (misma lógica que el servidor).
+// tx = { amount, desc, category, account?, debt_id? }. Devuelve un perfil nuevo.
+export function applyTxLocal(profile, tx) {
+  const p = JSON.parse(JSON.stringify(profile));
+  const amount = Math.round(tx.amount * 100) / 100;
+  const acc = p.accounts.find((a) => a.id === (tx.account || 'acc_ahorro')) || p.accounts[0];
+  acc.balance = Math.round((acc.balance - amount) * 100) / 100;
+  const debt = tx.debt_id ? (p.debts || []).find((d) => d.id === tx.debt_id) : null;
+  if (debt) {
+    debt.balance = Math.min(0, Math.round((debt.balance + amount) * 100) / 100);
+    if (debt.kind === 'credit') {
+      debt.available = Math.round((debt.limit + debt.balance) * 100) / 100;
+      debt.min_payment = debt.balance < 0 ? Math.max(25, Math.round(-debt.balance * 3) / 100) : 0;
+    } else if (amount >= debt.monthly_payment - 0.005) {
+      debt.paid_installments = Math.min(debt.term_months, debt.paid_installments + 1);
+      const [y, m, d] = debt.next_due.split('-').map(Number);
+      const ny = m === 12 ? y + 1 : y;
+      const nm = m === 12 ? 1 : m + 1;
+      debt.next_due = `${ny}-${String(nm).padStart(2, '0')}-${String(Math.min(d, 28)).padStart(2, '0')}`;
+    }
+  }
+  const now = new Date(Date.now() - 5 * 3600 * 1000); // hora de Panamá
+  const id = Math.max(0, ...p.movements.map((m) => m.id || 0)) + 1;
+  p.movements = [{
+    id, desc: tx.desc, date: now.toISOString().slice(0, 10), amount: -amount,
+    currency: 'PAB', category: tx.category, account: acc.id,
+  }, ...p.movements];
+  return p;
+}

@@ -7,7 +7,7 @@ import ScreenHeader from '../components/ScreenHeader';
 import { FadeIn, PopIn } from '../components/Motion';
 import { CountUp } from '../components/Decor';
 import { formatMoney } from '../utils';
-import { notify } from '../notify';
+import { ask, notify, toast } from '../notify';
 
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
   'septiembre', 'octubre', 'noviembre', 'diciembre'];
@@ -28,7 +28,7 @@ function Row({ label, value, strong }) {
 }
 
 // Detalle de un préstamo o de la tarjeta de crédito: lo que se debe, cuota y avance.
-export default function DebtScreen({ profile, debtId, goBack, navigate }) {
+export default function DebtScreen({ profile, debtId, goBack, navigate, onTx }) {
   const debts = profile.debts || [];
   const d = debts.find((x) => x.id === debtId) || debts[0];
   const [show, setShow] = useState(true);
@@ -43,11 +43,32 @@ export default function DebtScreen({ profile, debtId, goBack, navigate }) {
   const remaining = isCard ? null : d.term_months - d.paid_installments;
   const payment = isCard ? d.min_payment : d.monthly_payment;
 
+  const from = profile.accounts[0];
+  const paidOff = owed < 0.005;
+  // Paga la cuota (o el pago mínimo) desde la cuenta de ahorros.
   const onPay = () => {
-    notify(
-      'Pago programado',
-      `Para pagar ${isCard ? 'su tarjeta' : 'su préstamo'} use "Pagar" en el inicio o acérquese a una sucursal. `
-        + `Su próximo pago de ${formatMoney(payment)} vence el ${longDate(d.next_due)}.`,
+    const amount = Math.min(payment, owed);
+    if (paidOff) { notify('Sin saldo pendiente', 'Esta deuda ya está pagada por completo.'); return; }
+    if (amount > from.balance) {
+      notify('Fondos insuficientes', `Su ${from.type} tiene ${formatMoney(from.balance)} y el pago es de ${formatMoney(amount)}.`);
+      return;
+    }
+    ask(
+      isCard ? 'Pagar tarjeta' : 'Pagar cuota',
+      `Se debitarán ${formatMoney(amount)} de su ${from.type} (${formatMoney(from.balance)} disponibles).`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Pagar',
+          onPress: () => {
+            onTx && onTx({
+              amount, debt_id: d.id, category: isCard ? 'Tarjeta' : 'Préstamo',
+              desc: isCard ? 'Pago Tarjeta de Crédito Coopeve Oro' : `Pago ${d.type}`,
+            });
+            toast(`Pago de ${formatMoney(amount)} realizado`);
+          },
+        },
+      ],
     );
   };
 
@@ -125,7 +146,9 @@ export default function DebtScreen({ profile, debtId, goBack, navigate }) {
         </FadeIn>
 
         <Touch onPress={onPay} style={[styles.payBtn, shadow]} accessibilityLabel={isCard ? 'Pagar tarjeta' : 'Pagar cuota'}>
-          <Text style={styles.payTxt}>{isCard ? 'Pagar tarjeta' : 'Pagar cuota'}</Text>
+          <Text style={styles.payTxt}>
+            {paidOff ? 'Deuda pagada ✓' : `${isCard ? 'Pagar mínimo' : 'Pagar cuota'} ${formatMoney(Math.min(payment, owed))}`}
+          </Text>
         </Touch>
       </ScrollView>
     </View>
