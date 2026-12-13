@@ -21,6 +21,16 @@ const DECOYS = [
     what: 'Parece un acceso interno. Al tocarlo pide el GPS, finge conectarse y captura IP, ubicación y dispositivo.',
   },
   {
+    name: 'Portal de colaboradores',
+    where: 'Login → "¿Eres colaborador? Portal interno" (antes de iniciar sesión)',
+    what: 'Una "intranet" creíble. Cada intento de ingreso alerta con el código probado y la clave enmascarada, y responde "solo desde la VPN corporativa".',
+  },
+  {
+    name: 'Exportación masiva de datos',
+    where: 'Más → Mis datos → Exportar todas mis cuentas y movimientos',
+    what: 'Detecta a quien intenta sacar todo el historial de una cuenta tomada. Responde "se enviará a su correo en 24 horas".',
+  },
+  {
     name: 'Credenciales trampa',
     where: `Usuario "${ACH_PORTAL.user}" escondido en el código de la página`,
     what: 'Nadie legítimo lo conoce. Si alguien lo prueba en el login, el servidor alerta y responde "contraseña incorrecta".',
@@ -55,7 +65,7 @@ const DECOYS = [
 // Objetivos del proyecto (Taller 4) y dónde se cumple cada uno en el prototipo.
 const OBJETIVOS = [
   { t: 'Analizar requerimientos y amenazas', c: 'Requisitos RF-01…RF-08 y RNF-01…RNF-07; matriz de riesgos de la app.' },
-  { t: 'Diseñar la arquitectura y ubicar los honeytokens', c: 'App → servidor FastAPI → base de datos → Telegram y correo; 7 señuelos en app, página, servidor y documentos.' },
+  { t: 'Diseñar la arquitectura y ubicar los honeytokens', c: 'App → servidor FastAPI → base de datos → Telegram y correo; 9 señuelos en app, página, servidor y documentos.' },
   { t: 'Implementar app, telemetría y bot de Telegram', c: 'React Native + Expo, captura de IP/GPS/dispositivo y alerta automática.' },
   { t: 'Validar con pruebas de intrusión controladas', c: 'Botón de prueba abajo: mide el tiempo real y lo guarda en el panel.' },
 ];
@@ -64,7 +74,7 @@ const REQS = [
   ['RF-01', 'Inicio de sesión con usuarios de prueba', 'Login, registro y cuenta demo'],
   ['RF-02', 'Saldos y movimientos simulados', 'Inicio, Cuentas y Movimientos'],
   ['RF-03', 'Transferencias simuladas', 'Transferir y Pago Móvil, con código por correo'],
-  ['RF-04', 'Honeytoken oculto', '7 señuelos: botón ACH, credenciales, rutas, API key, documento Word y panel'],
+  ['RF-04', 'Honeytoken oculto', '9 señuelos: botón ACH, portal de colaboradores, exportación, credenciales, rutas, API key, Word y panel'],
   ['RF-05', 'Captura de IP, fecha, modelo, SO y GPS', 'Además ciudad, ISP, idioma, zona horaria, pantalla, tipo de cliente y tiempo en la app'],
   ['RF-06', 'Alerta a Telegram', 'Mensaje con mapa al grupo de seguridad (y correo)'],
   ['RF-07', 'Guardar cada alerta en base de datos', 'PostgreSQL en la nube (SQLite en local)'],

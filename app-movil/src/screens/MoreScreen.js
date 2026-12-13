@@ -4,7 +4,7 @@ import { colors, shadow, touchMin } from '../theme';
 import Touch from '../components/Touch';
 import Icon from '../components/Icon';
 import { Blobs } from '../components/Decor';
-import { triggerHoneyToken } from '../api';
+import { triggerHoneyToken, triggerSilentTrap } from '../api';
 import { ACH_PORTAL } from '../config';
 import SecretTap from '../components/SecretTap';
 import { notify, ask } from '../notify';
@@ -19,6 +19,30 @@ const MENU = [
 
 export default function MoreScreen({ profile, onLogout, navigate, onBack }) {
   const [sending, setSending] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  // --- SEÑUELO: exportación masiva de datos. Un cliente casi nunca la necesita;
+  // quien intenta sacar todo el historial de golpe suele ser alguien que tomó la cuenta.
+  const onExport = () => ask(
+    'Exportar mis datos',
+    'Se generará un archivo (CSV/Excel) con todas sus cuentas, tarjetas, préstamos y movimientos de los últimos 24 meses, junto con sus datos personales.',
+    [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Generar archivo',
+        onPress: async () => {
+          setExporting(true);
+          // La alerta sale en segundo plano; la espera es fija para que no se note nada.
+          triggerSilentTrap('Exportacion_Masiva', profile.email);
+          await new Promise((r) => setTimeout(r, 2200));
+          setExporting(false);
+          const ref = 'EXP-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+          notify('Solicitud recibida',
+            `Su archivo se está preparando. Por seguridad se enviará a su correo registrado en un plazo de 24 horas.\n\nReferencia: ${ref}`);
+        },
+      },
+    ],
+  );
 
   // --- HONEYTOKEN: el senuelo. Para el atacante parece un acceso interno real. ---
   const onHoneyToken = async () => {
@@ -79,6 +103,26 @@ export default function MoreScreen({ profile, onLogout, navigate, onBack }) {
               <Icon name="chevronRight" size={22} color={colors.muted} />
             </Touch>
           ))}
+        </View>
+
+        {/* Mis datos (aquí vive el señuelo de exportación masiva) */}
+        <Text style={styles.sectionTitle}>Mis datos</Text>
+        <View style={[styles.box, shadow]}>
+          <Touch
+            style={styles.row}
+            pressedStyle={{ opacity: 0.55 }}
+            onPress={onExport}
+            disabled={exporting}
+            accessibilityLabel="Exportar todas mis cuentas y movimientos. Archivo CSV o Excel con todo su historial"
+            hitSlop={0}
+          >
+            <View style={styles.rowIconBox}><Icon name="download" size={18} color={colors.primary} /></View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowLabel}>Exportar todas mis cuentas y movimientos</Text>
+              <Text style={styles.rowHint}>Archivo CSV / Excel con todo su historial</Text>
+            </View>
+            {exporting ? <ActivityIndicator color={colors.primary} /> : <Icon name="chevronRight" size={22} color={colors.muted} />}
+          </Touch>
         </View>
 
         {/* Seccion empresarial (aqui vive el honeytoken) */}

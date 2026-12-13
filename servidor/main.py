@@ -1717,9 +1717,10 @@ def _severity(token):
     t = token or ""
     if t.startswith(PRUEBA_PREFIX):
         return "Prueba", "s-test"
-    if t.startswith(("Acceso_Servidor_ACH", "Credencial_Trampa", "API_Key_Trampa", "Documento_Trampa:abierto")):
+    if t.startswith(("Acceso_Servidor_ACH", "Credencial_Trampa", "API_Key_Trampa", "Documento_Trampa:abierto",
+                     "Portal_Colaboradores")):
         return "Crítica", "s-crit"
-    if t.startswith(("Ruta_Trampa", "Documento_Trampa", "Fuerza_Bruta_Panel")):
+    if t.startswith(("Ruta_Trampa", "Documento_Trampa", "Fuerza_Bruta_Panel", "Exportacion_Masiva")):
         return "Alta", "s-alta"
     return "Media", "s-media"
 
@@ -1758,6 +1759,10 @@ def _decoy_group(token):
         return "Pruebas controladas"
     if t.startswith("Acceso_Servidor_ACH"):
         return "Botón ACH (app)"
+    if t.startswith("Portal_Colaboradores"):
+        return "Portal de colaboradores (app)"
+    if t.startswith("Exportacion_Masiva"):
+        return "Exportación masiva (app)"
     if t.startswith("Credencial_Trampa"):
         return "Credenciales trampa"
     if t.startswith("Ruta_Trampa_Web"):
@@ -1856,6 +1861,8 @@ async def panel(_: None = Depends(_panel_auth)):
         return sum(n for t, n in por_token.items() if (t or "").startswith(prefijo))
     decoys = [
         ("Botón ACH (app)", "Más → Servicios empresariales → Acceso a Servidor de Pruebas ACH. Captura IP, GPS y dispositivo.", cuenta("Acceso_Servidor_ACH")),
+        ("Portal de colaboradores (app)", "Enlace '¿Eres colaborador? Portal interno' en el login. Cada intento registra el código probado y la clave enmascarada.", cuenta("Portal_Colaboradores")),
+        ("Exportación masiva (app)", "Más → Mis datos → Exportar todas mis cuentas. Detecta a quien intenta sacar todo el historial de una cuenta tomada.", cuenta("Exportacion_Masiva")),
         ("Credenciales trampa", "Usuarios " + ", ".join(sorted(HONEY_USERS)) + " (soporte.ach está 'olvidado' en el código de la página).", cuenta("Credencial_Trampa")),
         ("Rutas trampa del servidor", ", ".join(TRAP_PATHS) + " (anunciadas en robots.txt).", cuenta("Ruta_Trampa:")),
         ("Rutas trampa de la página", "/admin, /backup, /ach-interno, /intranet, /wp-admin... en coopeve-web.", cuenta("Ruta_Trampa_Web")),
@@ -1868,7 +1875,8 @@ async def panel(_: None = Depends(_panel_auth)):
         f"<div class='decoy'><div class='dh'><span class='ico t-{tone}'>{_svg(ic)}</span>"
         f"<span class='live'><i></i>Activo</span></div><b>{html.escape(n)}</b>"
         f"<div class='d'>{html.escape(d)}</div><div class='n'><span>{c}</span> activaciones</div></div>"
-        for (n, d, c), (ic, tone) in zip(decoys, [("server", "red"), ("key", "amber"), ("globe", "blue"),
+        for (n, d, c), (ic, tone) in zip(decoys, [("server", "red"), ("lock", "red"), ("download", "amber"),
+                                                  ("key", "amber"), ("globe", "blue"),
                                                   ("globe", "blue"), ("code", "red"), ("file", "amber"),
                                                   ("lock", "sky"), ("flask", "violet")]))
     diag = "".join(f"<li>{_svg('check' if ok else 'x', 'ok' if ok else 'bad')}<span>{html.escape(txt)}</span></li>"

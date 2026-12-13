@@ -14,7 +14,7 @@ import { login, warmUp } from '../api';
 import { notify } from '../notify';
 import { greeting } from '../utils';
 
-export default function LoginScreen({ onLogin, onGoRegister }) {
+export default function LoginScreen({ onLogin, onGoRegister, onGoStaff }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -176,6 +176,12 @@ export default function LoginScreen({ onLogin, onGoRegister }) {
           </Touch>
         </FadeIn>
 
+        {/* SEÑUELO: portal de colaboradores (ver StaffPortalScreen) */}
+        <Touch style={styles.staffBtn} onPress={onGoStaff} hitSlop={0} accessibilityLabel="Portal de colaboradores">
+          <Icon name="user" size={14} color={colors.onPrimarySoft} style={{ marginRight: 6 }} />
+          <Text style={styles.staffTxt}>¿Eres colaborador? <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Portal interno</Text></Text>
+        </Touch>
+
         <View style={styles.footer}>
           <View style={styles.footerRow}>
             <Icon name="lock" size={13} color={colors.onPrimarySoft} style={{ marginRight: 6 }} />
@@ -242,7 +248,9 @@ const styles = StyleSheet.create({
   divider: { height: 1, backgroundColor: colors.border, marginVertical: 16 },
   secondaryButton: { borderWidth: 1.5, borderColor: colors.primary, padding: 15, borderRadius: 12, alignItems: 'center' },
   secondaryButtonText: { color: colors.primary, fontWeight: 'bold', fontSize: 15 },
-  footer: { alignItems: 'center', marginTop: 26 },
+  staffBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: touchMin, marginTop: 14 },
+  staffTxt: { color: colors.onPrimarySoft, fontSize: 13 },
+  footer: { alignItems: 'center', marginTop: 14 },
   footerRow: { flexDirection: 'row', alignItems: 'center' },
   footerText: { color: colors.onPrimarySoft, fontSize: 13 },
   footerTextSmall: { color: colors.onPrimaryFaint, fontSize: 12, marginTop: 4 },

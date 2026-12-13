@@ -375,6 +375,24 @@ def _():
     assert "Mapa de ataques" in b and "Huella del cliente" in b, "el panel no muestra mapa o huella"
 
 
+@prueba("Señuelo", "Portal de colaboradores y exportación masiva quedan registrados con su severidad")
+def _():
+    for token, grupo, sev in (("Portal_Colaboradores:COOP-01234", "Portal de colaboradores (app)", "Crítica"),
+                              ("Exportacion_Masiva", "Exportación masiva (app)", "Alta")):
+        ip = nueva_ip()
+        datos = dict(ALERTA, honeytoken_id=token, gps_lat=None, gps_long=None,
+                     alert_email="código COOP-01234 · clave Ab••••z (8 caract.)")
+        s, _b, _h = call("POST", "/alert", datos, ip=ip)
+        assert s == 200
+        db = main.SessionLocal()
+        try:
+            r = db.query(main.AlertRecord).filter(main.AlertRecord.ip_address == ip).first()
+        finally:
+            db.close()
+        assert r and r.honeytoken_id == token, f"no se guardo {token}"
+        assert main._decoy_group(token) == grupo and main._severity(token)[0] == sev
+
+
 if __name__ == "__main__":
     for t in TODAS:
         t()

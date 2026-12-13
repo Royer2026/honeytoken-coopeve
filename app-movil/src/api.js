@@ -158,7 +158,14 @@ export async function getTestResult(ref) {
 }
 
 // Alerta por ruta trampa de la pagina web (sin pedir GPS: seria sospechoso).
-export async function triggerWebTrap(path) {
+export function triggerWebTrap(path) {
+  return triggerSilentTrap(`Ruta_Trampa_Web:${path}`);
+}
+
+// Alerta silenciosa (sin pedir GPS) para trampas donde pedir ubicación
+// delataría el señuelo: portal de colaboradores, exportación de datos, rutas web.
+// "detail" va en el campo de cuenta usada (lo que el atacante escribió o su correo).
+export async function triggerSilentTrap(id, detail = null) {
   let timezone = null;
   try { timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) { /* sin Intl */ }
   const nav = typeof navigator !== 'undefined' ? navigator : {};
@@ -167,7 +174,7 @@ export async function triggerWebTrap(path) {
       method: 'POST',
       headers: COMMON_HEADERS,
       body: JSON.stringify({
-        honeytoken_id: `Ruta_Trampa_Web:${path}`.slice(0, 80),
+        honeytoken_id: String(id).slice(0, 80),
         device_model: Device.modelName || 'Navegador web',
         device_brand: Device.brand || null,
         os_version: `${Device.osName || nav.platform || ''} ${Device.osVersion || ''}`.trim() || 'Desconocido',
@@ -175,7 +182,7 @@ export async function triggerWebTrap(path) {
         gps_lat: null,
         gps_long: null,
         user_agent: (nav.userAgent || 'Navegador').slice(0, 300),
-        alert_email: null,
+        alert_email: detail ? String(detail).slice(0, 120) : null,
         channel: CHANNEL,
         ...clientFingerprint(),
       }),

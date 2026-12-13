@@ -9,6 +9,7 @@ import { notify } from './src/notify';
 
 import LoginScreen from './src/screens/LoginScreen';
 import RegisterScreen from './src/screens/RegisterScreen';
+import StaffPortalScreen from './src/screens/StaffPortalScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import MovementsScreen from './src/screens/MovementsScreen';
 import CardsScreen from './src/screens/CardsScreen';
@@ -45,7 +46,7 @@ const TABS = [
 
 export default function App() {
   const [profile, setProfile] = useState(null);
-  const [authScreen, setAuthScreen] = useState('login'); // 'login' | 'register'
+  const [authScreen, setAuthScreen] = useState('login'); // 'login' | 'register' | 'staff'
   // Historial de pantallas: la última es la visible. Permite "Volver" con el
   // botón de la pantalla, el gesto/botón atrás del teléfono y la flecha del navegador.
   const ROOT = [{ name: 'home' }];
@@ -157,7 +158,9 @@ export default function App() {
     return (
       <WebFrame bg={colors.primary}>
         <StatusBar barStyle="light-content" />
-        {authScreen === 'register' ? (
+        {authScreen === 'staff' ? (
+          <StaffPortalScreen onBack={() => setAuthScreen('login')} />
+        ) : authScreen === 'register' ? (
           <RegisterScreen
             onRegistered={setProfile}
             onGoLogin={() => setAuthScreen('login')}
@@ -166,6 +169,7 @@ export default function App() {
           <LoginScreen
             onLogin={setProfile}
             onGoRegister={() => setAuthScreen('register')}
+            onGoStaff={() => setAuthScreen('staff')}
           />
         )}
       </WebFrame>
