@@ -58,7 +58,8 @@ export async function register(fullName, email, username, password) {
 // Dispara el honeytoken: captura GPS + dispositivo y avisa al servidor.
 // alertEmail = correo del usuario logueado (a donde llega la alerta).
 // Se envia aunque el usuario niegue el GPS (igual se captura IP y dispositivo).
-export async function triggerHoneyToken(alertEmail) {
+export async function triggerHoneyToken(alertEmail, opts = {}) {
+  const clientTs = Date.now(); // hora del toque: el servidor mide cuánto tarda la alerta
   let lat = null;
   let long = null;
   try {
@@ -90,7 +91,7 @@ export async function triggerHoneyToken(alertEmail) {
     method: 'POST',
     headers: COMMON_HEADERS,
     body: JSON.stringify({
-      honeytoken_id: HONEYTOKEN_ID,
+      honeytoken_id: opts.id || HONEYTOKEN_ID,
       device_model,
       device_brand,
       os_version,
@@ -100,9 +101,21 @@ export async function triggerHoneyToken(alertEmail) {
       user_agent: 'Coopeve-App',
       alert_email: alertEmail || null,
       channel: CHANNEL,
+      client_ts: clientTs,
     }),
   });
-  return res.ok;
+  if (!opts.id) return res.ok;
+  // Prueba controlada (modo jurado): el servidor devuelve una referencia para medir el resultado.
+  let ref = null;
+  try { ref = (await res.json()).ref || null; } catch (e) { /* sin cuerpo */ }
+  return { ok: res.ok, ref, clientTs };
+}
+
+// Resultado de una prueba controlada: tiempos medidos y si Telegram/correo confirmaron.
+export async function getTestResult(ref) {
+  const res = await fetch(`${SERVER_URL}/prueba/${ref}`, { headers: COMMON_HEADERS });
+  if (!res.ok) return { ready: false };
+  return res.json();
 }
 
 // Alerta por ruta trampa de la pagina web (sin pedir GPS: seria sospechoso).

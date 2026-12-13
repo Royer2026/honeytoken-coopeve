@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, Easing, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colors, touchMin } from '../theme';
 import Touch from '../components/Touch';
 import Icon from '../components/Icon';
@@ -7,6 +7,7 @@ import { Blobs } from '../components/Decor';
 import { useReducedMotion } from '../components/Motion';
 import { SERVER_URL, HONEYTOKEN_ID, ACH_PORTAL } from '../config';
 import { CHANNEL } from '../channel';
+import { triggerHoneyToken, getTestResult } from '../api';
 
 // ============================================================
 // MODO JURADO: explica y muestra que el honeytoken esta activo.
@@ -36,6 +37,30 @@ const DECOYS = [
   },
 ];
 
+// Objetivos del proyecto (Taller 4) y dónde se cumple cada uno en el prototipo.
+const OBJETIVOS = [
+  { t: 'Analizar requerimientos y amenazas', c: 'Requisitos RF-01…RF-08 y RNF-01…RNF-07; matriz de riesgos de la app.' },
+  { t: 'Diseñar la arquitectura y ubicar los honeytokens', c: 'App → servidor FastAPI → base de datos → Telegram y correo; 4 señuelos ubicados.' },
+  { t: 'Implementar app, telemetría y bot de Telegram', c: 'React Native + Expo, captura de IP/GPS/dispositivo y alerta automática.' },
+  { t: 'Validar con pruebas de intrusión controladas', c: 'Botón de prueba abajo: mide el tiempo real y lo guarda en el panel.' },
+];
+
+const REQS = [
+  ['RF-01', 'Inicio de sesión con usuarios de prueba', 'Login, registro y cuenta demo'],
+  ['RF-02', 'Saldos y movimientos simulados', 'Inicio, Cuentas y Movimientos'],
+  ['RF-03', 'Transferencias simuladas', 'Transferir y Pago Móvil, con código por correo'],
+  ['RF-04', 'Honeytoken oculto', '4 señuelos (botón ACH, credenciales y rutas trampa)'],
+  ['RF-05', 'Captura de IP, fecha, modelo, SO y GPS', 'Además ciudad, ISP, idioma y zona horaria'],
+  ['RF-06', 'Alerta a Telegram', 'Mensaje con mapa al grupo de seguridad (y correo)'],
+  ['RF-07', 'Guardar cada alerta en base de datos', 'PostgreSQL en la nube (SQLite en local)'],
+  ['RF-08', 'Tabla y gráficos en el panel', 'Panel /panel con gráficos y exportación CSV'],
+  ['RNF-01', 'Alerta en menos de 5 s', 'Medido en cada alerta; pruébelo abajo'],
+  ['RNF-02', 'Telemetría solo al activar la trampa', 'GPS solo con permiso del sistema (Ley 81 de 2019)'],
+  ['RNF-03', 'Servidor disponible (HTTP 200)', 'Estado "Servidor de alertas" arriba'],
+  ['RNF-04', 'Uso sin instalación compleja', 'Abre por enlace o QR en el navegador'],
+  ['RNF-07', 'Herramientas de código abierto', 'React Native, Expo, Python, FastAPI'],
+];
+
 const CAPTURED = [
   'IP pública', 'Ciudad, país y proveedor de internet (por IP)', 'GPS exacto (si acepta el permiso)',
   'Modelo de dispositivo y sistema', 'Navegador e idioma', 'Zona horaria', 'Canal de origen (?c=qr, ?c=whatsapp)',
@@ -55,6 +80,80 @@ function PulseDot() {
     return () => loop.stop();
   }, [reduced]);
   return <Animated.View style={[styles.dot, { opacity: v }]} />;
+}
+
+function fmtSecs(v) {
+  return v == null ? '—' : `${v.toFixed(2)} s`;
+}
+
+// Prueba de intrusión controlada: activa un señuelo de prueba y mide cuánto tarda la alerta.
+function IntrusionTest() {
+  const [state, setState] = useState('idle'); // idle | running | done | error
+  const [res, setRes] = useState(null);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+
+  const run = async () => {
+    setState('running');
+    setRes(null);
+    try {
+      const r = await triggerHoneyToken(null, { id: 'Prueba_Controlada_ACH' });
+      if (!r.ok || !r.ref) throw new Error('sin respuesta');
+      const start = Date.now();
+      while (alive.current && Date.now() - start < 25000) {
+        await new Promise((ok) => setTimeout(ok, 700));
+        const out = await getTestResult(r.ref);
+        if (out.ready) {
+          if (alive.current) { setRes(out); setState('done'); }
+          return;
+        }
+      }
+      if (alive.current) setState('error');
+    } catch (e) {
+      if (alive.current) setState('error');
+    }
+  };
+
+  const secs = res ? (res.total_secs ?? res.server_secs) : null;
+  const tgOk = !!res && res.telegram === 'ok';
+  const pass = tgOk && secs != null && secs < 5;
+  return (
+    <View style={styles.test}>
+      <Text style={styles.p}>
+        Simula a un intruso tocando el señuelo: se envía una alerta real (marcada como
+        <Text style={styles.b}> prueba</Text>) y se mide el tiempo hasta que Telegram la confirma.
+      </Text>
+      <Touch onPress={run} disabled={state === 'running'} style={[styles.testBtn, state === 'running' && { opacity: 0.6 }]}
+        accessibilityLabel="Ejecutar prueba de intrusión controlada">
+        {state === 'running'
+          ? <ActivityIndicator color="#052e16" />
+          : <Text style={styles.testBtnTxt}>{state === 'idle' ? 'Ejecutar prueba de intrusión' : 'Repetir prueba'}</Text>}
+      </Touch>
+      {state === 'error' && (
+        <Text style={[styles.p, { color: '#fca5a5', marginTop: 10 }]}>
+          No se obtuvo resultado. Revise la conexión o que el servidor esté en línea e intente de nuevo.
+        </Text>
+      )}
+      {state === 'done' && res && (
+        <View style={{ marginTop: 12 }}>
+          <View style={[styles.verdict, { borderColor: pass ? '#22c55e' : '#f59e0b' }]}>
+            <Text style={[styles.verdictBig, { color: pass ? '#4ade80' : '#fbbf24' }]}>{fmtSecs(secs)}</Text>
+            <Text style={styles.verdictTxt}>
+              {pass ? '✓ Cumple RNF-01 (menos de 5 segundos)'
+                : !tgOk ? 'Telegram no confirmó la entrega: revise el estado en el panel'
+                  : 'Supera la meta de 5 s (servidor recién despertado o red lenta): repita la prueba'}
+            </Text>
+          </View>
+          <Text style={styles.row}>Telegram: <Text style={styles.b}>{tgOk ? 'entregada ✓' : (res.telegram || '—')}</Text></Text>
+          <Text style={styles.row}>Correo: <Text style={styles.b}>{res.email === 'ok' ? 'entregado ✓' : (res.email || '—')}</Text></Text>
+          <Text style={styles.row}>Solo en el servidor: <Text style={styles.b}>{fmtSecs(res.server_secs)}</Text></Text>
+          <Text style={styles.row}>IP detectada: <Text style={styles.b}>{res.ip || '—'}</Text>
+            {res.city ? ` (${[res.city, res.country].filter(Boolean).join(', ')})` : ''}</Text>
+          <Text style={styles.row}>GPS: <Text style={styles.b}>{res.gps ? 'capturado ✓' : 'no permitido'}</Text></Text>
+        </View>
+      )}
+    </View>
+  );
 }
 
 export default function HoneyDemoScreen({ goBack }) {
@@ -106,6 +205,36 @@ export default function HoneyDemoScreen({ goBack }) {
             <Text style={styles.kpiSmall}>{CHANNEL}</Text>
           </View>
         </View>
+
+        <Text style={styles.h2}>Objetivos del proyecto</Text>
+        <Text style={styles.p}>
+          <Text style={styles.b}>General: </Text>prototipo funcional de banca móvil para Coopeve con honeytokens que
+          detectan y notifican en tiempo real accesos no autorizados.
+        </Text>
+        {OBJETIVOS.map((o) => (
+          <View key={o.t} style={styles.obj}>
+            <Text style={styles.objCheck}>✓</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.objT}>{o.t}</Text>
+              <Text style={styles.objC}>{o.c}</Text>
+            </View>
+          </View>
+        ))}
+
+        <Text style={styles.h2}>Prueba de intrusión controlada</Text>
+        <IntrusionTest />
+
+        <Text style={styles.h2}>Requisitos cumplidos</Text>
+        {REQS.map(([code, req, how]) => (
+          <View key={code} style={styles.req}>
+            <Text style={styles.reqCode}>{code}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.reqT}>{req}</Text>
+              <Text style={styles.reqH}>{how}</Text>
+            </View>
+            <Text style={styles.objCheck}>✓</Text>
+          </View>
+        ))}
 
         <Text style={styles.h2}>¿Qué es un honeytoken?</Text>
         <Text style={styles.p}>
@@ -192,5 +321,23 @@ const styles = StyleSheet.create({
     color: '#e2e8f0', backgroundColor: '#1e293b', fontSize: 12, paddingHorizontal: 10, paddingVertical: 6,
     borderRadius: 14, overflow: 'hidden',
   },
+  obj: { flexDirection: 'row', backgroundColor: '#111c2e', borderRadius: 12, padding: 12, marginTop: 8, alignItems: 'flex-start' },
+  objCheck: { color: '#4ade80', fontSize: 18, fontWeight: '900', marginRight: 10 },
+  objT: { color: '#fff', fontSize: 14, fontWeight: '700' },
+  objC: { color: '#94a3b8', fontSize: 12, marginTop: 3, lineHeight: 17 },
+  test: { backgroundColor: '#111c2e', borderRadius: 14, padding: 14 },
+  testBtn: {
+    backgroundColor: '#4ade80', borderRadius: 12, minHeight: touchMin, alignItems: 'center', justifyContent: 'center',
+    marginTop: 12, paddingHorizontal: 16,
+  },
+  testBtnTxt: { color: '#052e16', fontWeight: '900', fontSize: 15 },
+  verdict: { borderWidth: 2, borderRadius: 12, padding: 12, alignItems: 'center', marginBottom: 8 },
+  verdictBig: { fontSize: 30, fontWeight: '900' },
+  verdictTxt: { color: '#e2e8f0', fontSize: 13, marginTop: 2, textAlign: 'center' },
+  row: { color: '#cbd5e1', fontSize: 13, marginTop: 4 },
+  req: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#1e293b', paddingVertical: 9 },
+  reqCode: { color: '#86efac', fontSize: 11, fontWeight: '900', width: 54 },
+  reqT: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  reqH: { color: '#94a3b8', fontSize: 12, marginTop: 2 },
   note: { color: '#64748b', fontSize: 12, marginTop: 26, textAlign: 'center', lineHeight: 18 },
 });

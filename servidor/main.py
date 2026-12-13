@@ -116,6 +116,10 @@ class AlertRecord(Base):
     status = Column(String, default="Pendiente")
     telegram_status = Column(String)  # resultado del envio por Telegram ("ok" o el error)
     email_status = Column(String)     # resultado del envio por correo ("ok" o el error)
+    # Metricas de respuesta (RNF-01: la alerta debe llegar a Telegram en < 5 s)
+    server_secs = Column(Float)       # desde que el servidor recibe la alerta hasta que Telegram confirma
+    total_secs = Column(Float)        # desde el toque en el dispositivo hasta que Telegram confirma
+    ref = Column(String)              # referencia para consultar el resultado de una prueba controlada
 
 
 class User(Base):
@@ -180,6 +184,9 @@ def _migrate_alert_columns():
         "channel": "VARCHAR",
         "telegram_status": "VARCHAR",
         "email_status": "VARCHAR",
+        "server_secs": "FLOAT",
+        "total_secs": "FLOAT",
+        "ref": "VARCHAR",
     }
     try:
         from sqlalchemy import inspect, text
@@ -327,6 +334,7 @@ class AlertData(BaseModel):
     user_agent: Optional[str] = Field(default=None, max_length=300)
     alert_email: Optional[str] = Field(default=None, max_length=120)  # correo de la cuenta logueada (solo dato)
     channel: Optional[str] = Field(default=None, max_length=40)       # canal de origen (?c=qr)
+    client_ts: Optional[float] = Field(default=None, ge=0)            # hora del toque en el equipo (ms epoch)
 
 
 # ---------------------------------------------------------------------------
@@ -462,7 +470,8 @@ def _send_email(to_email: str, subject: str, body_html: str) -> str:
         return msg
 
 
-def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_language: str = None):
+def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_language: str = None,
+               received_at: float = None, ref: str = None):
     """Guarda en DB y notifica por Telegram y Correo (al correo del usuario)."""
     # Las alertas van SIEMPRE al equipo de seguridad (ALERT_EMAIL_TO), nunca a
     # la cuenta que activo el senuelo: si un atacante se registra con su propio
@@ -498,6 +507,7 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
                 geo_isp=geo["isp"],
                 alert_email=account_email,
                 channel=channel,
+                ref=ref,
             )
             db.add(rec)
             db.commit()
@@ -574,6 +584,14 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
     """
 
     tg_result = _send_telegram(telegram_html)
+    # Tiempo de respuesta medido al confirmar Telegram (el canal principal de alerta).
+    done = time.time()
+    server_secs = round(done - received_at, 3) if received_at else None
+    total_secs = None
+    if data.client_ts:
+        t = done - data.client_ts / 1000.0
+        if 0 <= t < 600:   # descarta relojes del equipo muy desfasados
+            total_secs = round(t, 3)
     mail_result = _send_email(recipient, f"[{BANK_NAME}] Alerta de seguridad: HoneyToken activado", email_html)
 
     # Guardar el resultado de cada envio: en el panel se ve si el correo fallo y por que.
@@ -585,6 +603,8 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
                 if rec:
                     rec.telegram_status = (tg_result or "")[:300]
                     rec.email_status = (mail_result or "")[:300]
+                    rec.server_secs = server_secs
+                    rec.total_secs = total_secs
                     db.commit()
             finally:
                 db.close()
@@ -705,16 +725,48 @@ async def login(creds: LoginData, request: Request, background_tasks: Background
     raise HTTPException(status_code=401, detail="Usuario o contrasena incorrectos")
 
 
+PRUEBA_PREFIX = "Prueba_Controlada"
+
+
 @app.post("/alert")
 async def trigger_alert(alert: AlertData, request: Request, background_tasks: BackgroundTasks):
+    received_at = time.time()
     public_ip = client_ip(request)
-    if allow_alert(public_ip, alert.honeytoken_id):
+    ref = secrets.token_hex(8)
+    # Las pruebas controladas del modo jurado no se limitan por IP (se repiten en la demo).
+    is_test = alert.honeytoken_id.startswith(PRUEBA_PREFIX)
+    if is_test or allow_alert(public_ip, alert.honeytoken_id):
         user_agent = request.headers.get("user-agent")
         accept_language = request.headers.get("accept-language")
-        background_tasks.add_task(send_alert, alert, public_ip, user_agent, accept_language)
+        background_tasks.add_task(send_alert, alert, public_ip, user_agent, accept_language, received_at, ref)
     else:
         print(f"[Alerta] Descartada por limite: {public_ip} / {alert.honeytoken_id}")
-    return {"status": "success", "message": "Senuelo activado", "redirect": "senuelo_exito"}
+    # Respuesta neutra: no debe delatar al atacante que tocó una trampa.
+    resp = {"status": "ok"}
+    if is_test:
+        resp["ref"] = ref
+    return resp
+
+
+@app.get("/prueba/{ref}")
+async def prueba_resultado(ref: str):
+    """Resultado de una prueba de intrusion controlada (solo pruebas, nunca alertas reales)."""
+    if not re.fullmatch(r"[0-9a-f]{16}", ref):
+        raise HTTPException(status_code=404, detail="No encontrado")
+    db = SessionLocal()
+    try:
+        r = db.query(AlertRecord).filter(AlertRecord.ref == ref).first()
+        if not r or not (r.honeytoken_id or "").startswith(PRUEBA_PREFIX):
+            return {"ready": False}
+        return {
+            "ready": r.telegram_status is not None,
+            "telegram": r.telegram_status, "email": r.email_status,
+            "server_secs": r.server_secs, "total_secs": r.total_secs,
+            "ip": r.ip_address, "city": r.geo_city, "country": r.geo_country,
+            "gps": r.gps_lat is not None,
+        }
+    finally:
+        db.close()
 
 
 
@@ -913,6 +965,77 @@ async def panel_test_email(_: None = Depends(_panel_auth)):
             f"<p><a href='/panel'>&larr; Volver al panel</a></p></body></html>")
 
 
+CSV_COLS = ["id", "fecha_panama", "honeytoken_id", "canal", "ip_address", "geo_city", "geo_region", "geo_country",
+            "geo_isp", "device_brand", "device_model", "os_version", "user_agent", "accept_language", "timezone",
+            "gps_lat", "gps_long", "cuenta_usada", "telegram_status", "email_status", "server_secs", "total_secs"]
+
+
+@app.get("/panel/export.csv", include_in_schema=False)
+async def panel_export(_: None = Depends(_panel_auth)):
+    """Evidencia forense: todas las alertas en CSV (se abre en Excel)."""
+    import csv, io
+    from fastapi.responses import Response
+    db = SessionLocal()
+    try:
+        rows = db.query(AlertRecord).order_by(AlertRecord.id.asc()).all()
+    finally:
+        db.close()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(CSV_COLS)
+    def safe(v):
+        # Evita inyeccion de formulas al abrir el CSV en Excel (=, +, -, @).
+        v = "" if v is None else str(v)
+        return "'" + v if v[:1] in ("=", "+", "-", "@") and not _is_number(v) else v
+    for r in rows:
+        fecha = (r.timestamp - datetime.timedelta(hours=5)).strftime("%Y-%m-%d %H:%M:%S") if r.timestamp else ""
+        w.writerow([safe(x) for x in (
+            r.id, fecha, r.honeytoken_id, r.channel, r.ip_address, r.geo_city, r.geo_region, r.geo_country,
+            r.geo_isp, r.device_brand, r.device_model, r.os_version, r.user_agent, r.accept_language, r.timezone,
+            r.gps_lat, r.gps_long, r.alert_email, r.telegram_status, r.email_status, r.server_secs, r.total_secs)])
+    nombre = f"alertas_honeytoken_{datetime.datetime.utcnow():%Y%m%d}.csv"
+    # BOM para que Excel lea bien las tildes
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+def _is_number(v):
+    try:
+        float(v)
+        return True
+    except ValueError:
+        return False
+
+
+def _decoy_group(token):
+    t = token or ""
+    if t.startswith(PRUEBA_PREFIX):
+        return "Pruebas controladas"
+    if t.startswith("Acceso_Servidor_ACH"):
+        return "Botón ACH (app)"
+    if t.startswith("Credencial_Trampa"):
+        return "Credenciales trampa"
+    if t.startswith("Ruta_Trampa_Web"):
+        return "Rutas trampa (página)"
+    if t.startswith("Ruta_Trampa:"):
+        return "Rutas trampa (servidor)"
+    return "Otros"
+
+
+def _bars(items, color="#0e7a3a", fmt=str):
+    """Grafico de barras horizontal en HTML puro (sin librerias externas)."""
+    if not items:
+        return '<div class="empty">Sin datos todavía.</div>'
+    mx = max(v for _, v in items) or 1
+    out = []
+    for label, v in items:
+        w = round(100 * v / mx) if v else 0
+        out.append(f'<div class="bar"><span class="bl">{html.escape(str(label))}</span>'
+                   f'<span class="bt"><span class="bf" style="width:{w}%;background:{color}"></span></span>'
+                   f'<span class="bv">{html.escape(fmt(v))}</span></div>')
+    return "".join(out)
+
+
 @app.get("/panel", response_class=HTMLResponse, include_in_schema=False)
 async def panel(_: None = Depends(_panel_auth)):
     db = SessionLocal()
@@ -921,8 +1044,37 @@ async def panel(_: None = Depends(_panel_auth)):
         total = db.query(AlertRecord).count()
         from sqlalchemy import func
         por_token = dict(db.query(AlertRecord.honeytoken_id, func.count(AlertRecord.id)).group_by(AlertRecord.honeytoken_id).all())
+        stats = db.query(AlertRecord.timestamp, AlertRecord.honeytoken_id, AlertRecord.total_secs,
+                         AlertRecord.server_secs, AlertRecord.telegram_status).order_by(AlertRecord.id.desc()).limit(5000).all()
     finally:
         db.close()
+    # --- Graficos y metricas (RF-08 y RNF-01) ---
+    hoy_pa = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).date()
+    dias = [hoy_pa - datetime.timedelta(days=i) for i in range(13, -1, -1)]
+    por_dia = {d: 0 for d in dias}
+    por_grupo = defaultdict(int)
+    tiempos = []
+    tg_ok = tg_total = 0
+    for ts, tok, tsec, ssec, tg in stats:
+        if ts:
+            d = (ts - datetime.timedelta(hours=5)).date()
+            if d in por_dia:
+                por_dia[d] += 1
+        por_grupo[_decoy_group(tok)] += 1
+        t = tsec if tsec is not None else ssec
+        if t is not None:
+            tiempos.append(t)
+        if tg is not None:
+            tg_total += 1
+            tg_ok += 1 if tg.startswith("ok") else 0
+    chart_dias = _bars([(d.strftime("%d/%m"), por_dia[d]) for d in dias])
+    chart_grupo = _bars(sorted(por_grupo.items(), key=lambda x: -x[1]), "#0369a1")
+    ult = tiempos[:20][::-1]
+    chart_tiempo = _bars([(f"Alerta {i + 1}", t) for i, t in enumerate(ult)], "#7c3aed", lambda v: f"{v:.2f} s")
+    prom = (sum(tiempos) / len(tiempos)) if tiempos else None
+    bajo5 = (100 * sum(1 for t in tiempos if t < 5) / len(tiempos)) if tiempos else None
+    efect = (100 * tg_ok / tg_total) if tg_total else None
+    pct = lambda v: "&mdash;" if v is None else f"{v:.0f}%"
     e = lambda v: html.escape(str(v)) if v not in (None, "") else "&mdash;"
     hoy = datetime.datetime.utcnow().date()
     hoy_n = sum(1 for r in rows if r.timestamp and r.timestamp.date() == hoy)
@@ -933,13 +1085,15 @@ async def panel(_: None = Depends(_panel_auth)):
                 if r.gps_lat is not None and r.gps_long is not None else "&mdash;")
         lugar = ", ".join(x for x in (r.geo_city, r.geo_country) if x)
         fecha = (r.timestamp - datetime.timedelta(hours=5)).strftime("%Y-%m-%d %H:%M") if r.timestamp else ""
+        tt = r.total_secs if r.total_secs is not None else r.server_secs
+        tiempo = "&mdash;" if tt is None else (f'<span class="{"ok" if tt < 5 else "bad"}">{tt:.2f} s</span>')
         trs.append(
             f"<tr><td>{r.id}</td><td>{e(fecha)}</td><td><b>{e(r.honeytoken_id)}</b><br><small>cuenta: {e(r.alert_email)}</small></td><td>{e(r.channel)}</td>"
             f"<td>{e(r.ip_address)}</td><td>{e(lugar)}</td><td>{e(r.geo_isp)}</td>"
             f"<td>{e(r.device_model)}<br><small>{e(r.os_version)}</small></td><td>{mapa}</td>"
-            f"<td>{_badge(r.telegram_status)}</td><td>{_badge(r.email_status)}</td></tr>"
+            f"<td>{_badge(r.telegram_status)}</td><td>{_badge(r.email_status)}</td><td>{tiempo}</td></tr>"
         )
-    body = "".join(trs) or '<tr><td colspan="11" style="text-align:center;padding:30px">Sin alertas todavia.</td></tr>'
+    body = "".join(trs) or '<tr><td colspan="12" style="text-align:center;padding:30px">Sin alertas todavia.</td></tr>'
     def cuenta(prefijo):
         return sum(n for t, n in por_token.items() if (t or "").startswith(prefijo))
     decoys = [
@@ -947,6 +1101,7 @@ async def panel(_: None = Depends(_panel_auth)):
         ("Credenciales trampa", "Usuarios " + ", ".join(sorted(HONEY_USERS)) + " (soporte.ach está 'olvidado' en el código de la página).", cuenta("Credencial_Trampa")),
         ("Rutas trampa del servidor", ", ".join(TRAP_PATHS) + " (anunciadas en robots.txt).", cuenta("Ruta_Trampa:")),
         ("Rutas trampa de la página", "/admin, /backup, /ach-interno, /intranet, /wp-admin... en coopeve-web.", cuenta("Ruta_Trampa_Web")),
+        ("Pruebas controladas", "Pruebas de intrusión lanzadas desde el modo jurado de la app (miden el tiempo de respuesta).", cuenta(PRUEBA_PREFIX)),
     ]
     decoy_html = "".join(
         f"<div class='decoy'><span class='on'>&#9679; ACTIVO</span><b>{html.escape(n)}</b>"
@@ -974,17 +1129,31 @@ a{{color:#0e7a3a}}
 .decoys{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;padding:0 28px 20px}}
 .decoy{{background:#fff;border-radius:12px;padding:14px 16px;box-shadow:0 2px 6px rgba(0,0,0,.06);border-left:5px solid #16a34a}}
 .decoy b{{display:block;margin-top:4px}} .decoy .d{{font-size:12px;color:#475569;margin-top:4px}}
+.charts{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;padding:0 28px 20px}}
+.chart{{background:#fff;border-radius:12px;padding:14px 16px;box-shadow:0 2px 6px rgba(0,0,0,.06)}}
+.chart h3{{margin:0 0 10px;font-size:14px}} .empty{{color:#94a3b8;font-size:13px}}
+.bar{{display:flex;align-items:center;gap:8px;font-size:12px;margin:4px 0}} .bl{{width:120px;color:#475569;flex-shrink:0}}
+.bt{{flex:1;background:#f1f5f9;border-radius:6px;height:14px;overflow:hidden}} .bf{{display:block;height:100%;border-radius:6px}}
+.bv{{width:56px;text-align:right;font-weight:700}}
 .decoy .n{{font-size:13px;font-weight:700;color:#0e7a3a;margin-top:8px}} .on{{font-size:11px;font-weight:800;color:#16a34a}} .bad{{color:#b91c1c;font-size:12px}}
 </style></head><body>
 <header><h1>&#128737;&#65039; Panel de alertas &mdash; {html.escape(BANK_NAME)}</h1>
 <div style="opacity:.85;font-size:13px;margin-top:4px">Ultimas 200 activaciones del honeytoken (hora de Panama)</div></header>
 <div class="kpis"><div class="kpi">Total<b>{total}</b></div><div class="kpi">Hoy<b>{hoy_n}</b></div>
-<div class="kpi">Con GPS<b>{con_gps}</b></div></div>
+<div class="kpi">Con GPS<b>{con_gps}</b></div>
+<div class="kpi">Tiempo promedio<b>{"&mdash;" if prom is None else f"{prom:.2f} s"}</b></div>
+<div class="kpi">Alertas &lt; 5 s (RNF-01)<b>{pct(bajo5)}</b></div>
+<div class="kpi">Entregadas a Telegram<b>{pct(efect)}</b></div>
+<div class="kpi" style="display:flex;align-items:center"><a class="btn" href="/panel/export.csv">&#11015;&#65039; Exportar evidencia (CSV)</a></div></div>
+<h2 class="sec">Gráficos</h2><div class="charts">
+<div class="chart"><h3>Activaciones por día (últimos 14 días)</h3>{chart_dias}</div>
+<div class="chart"><h3>Activaciones por tipo de señuelo</h3>{chart_grupo}</div>
+<div class="chart"><h3>Tiempo de respuesta (últimas 20 alertas, meta &lt; 5 s)</h3>{chart_tiempo}</div></div>
 <h2 class="sec">Señuelos (honeytokens)</h2><div class="decoys">{decoy_html}</div>
 <div class="diag"><b>Estado de las notificaciones</b><ul>{diag}</ul>
 <a class="btn" href="/panel/prueba-correo">Enviar correo de prueba</a></div>
 <div class="wrap"><table><tr><th>#</th><th>Fecha</th><th>Senuelo</th><th>Canal</th><th>IP</th><th>Ubicacion</th>
-<th>ISP</th><th>Dispositivo</th><th>GPS</th><th>Telegram</th><th>Correo</th></tr>{body}</table></div></body></html>"""
+<th>ISP</th><th>Dispositivo</th><th>GPS</th><th>Telegram</th><th>Correo</th><th>Tiempo</th></tr>{body}</table></div></body></html>"""
 
 
 if __name__ == "__main__":
