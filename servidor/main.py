@@ -286,7 +286,7 @@ BASE_PROFILE = {
     "accounts": [
         {"id": "acc_ahorro", "type": "Cuenta de Ahorros", "number": "04-01 **** **** 4821", "currency": "PAB", "balance": 12500.00},
         {"id": "acc_corriente", "type": "Cuenta Corriente", "number": "04-01 **** **** 9033", "currency": "PAB", "balance": 3854.50},
-        {"id": "acc_dolares", "type": "Cuenta en Dolares", "number": "04-02 **** **** 1174", "currency": "USD", "balance": 2430.75},
+        {"id": "acc_aportes", "type": "Cuenta de Aportaciones", "number": "04-05 **** **** 1174", "currency": "PAB", "balance": 2430.75},
     ],
     "cards": [
         {"id": "card_1", "brand": "VISA", "name": "Coopeve Clasica", "number": "4521 **** **** 7788", "expiry": "08/28", "type": "Debito"},
@@ -300,7 +300,7 @@ BASE_PROFILE = {
 BASE_MOVEMENTS = [
     {"id": 1, "desc": "Supermercado Super 99", "days_ago": 0, "amount": -84.60, "currency": "PAB", "category": "Compras"},
     {"id": 2, "desc": "Pago salario Coopeve S.A.", "days_ago": 1, "amount": 1850.00, "currency": "PAB", "category": "Ingreso"},
-    {"id": 3, "desc": "Netflix", "days_ago": 2, "amount": -12.99, "currency": "USD", "category": "Suscripciones"},
+    {"id": 3, "desc": "Netflix", "days_ago": 2, "amount": -12.99, "currency": "PAB", "category": "Suscripciones"},
     {"id": 4, "desc": "Pago Móvil a Luis Pérez", "days_ago": 3, "amount": -45.00, "currency": "PAB", "category": "Pago Móvil"},
     {"id": 5, "desc": "Gasolinera Terpel", "days_ago": 5, "amount": -30.00, "currency": "PAB", "category": "Combustible"},
     {"id": 6, "desc": "Depósito en efectivo", "days_ago": 9, "amount": 500.00, "currency": "PAB", "category": "Ingreso"},
@@ -362,9 +362,18 @@ def generate_profile(rng: random.Random = None) -> dict:
          "balance": corriente, "kind": "deposit",
          **({"overdraft_limit": 500.0} if corriente < 0 else {})},
     ]
-    if rng.random() < 0.5:
-        accounts.append({"id": "acc_dolares", "type": "Cuenta en Dolares", "number": _num(rng, "04-02"),
-                         "currency": "USD", "balance": r2(rng.uniform(40, 6500)), "kind": "deposit"})
+    # Cuentas propias de una cooperativa: aportaciones (capital del asociado,
+    # no se retira mientras sea socio) y, a veces, un ahorro navideño programado.
+    aporte_mensual = rng.choice([20, 25, 30, 40, 50])
+    accounts.append({"id": "acc_aportes", "type": "Cuenta de Aportaciones", "number": _num(rng, "04-05"),
+                     "currency": "PAB", "balance": r2(aporte_mensual * rng.randint(8, 120) + rng.uniform(0, 20)),
+                     "kind": "deposit", "restricted": True, "monthly": float(aporte_mensual)})
+    navidad = rng.random() < 0.45
+    if navidad:
+        cuota_nav = rng.choice([15, 20, 25, 40, 50, 75])
+        accounts.append({"id": "acc_navidad", "type": "Ahorro Navideño", "number": _num(rng, "04-07"),
+                         "currency": "PAB", "balance": r2(cuota_nav * rng.randint(10, 23)),
+                         "kind": "deposit", "restricted": True, "monthly": float(cuota_nav)})
 
     # --- Deudas (saldo negativo = lo que el cliente debe) ---
     hoy = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).date()
@@ -444,8 +453,14 @@ def generate_profile(rng: random.Random = None) -> dict:
         if rng.random() < 0.8:
             mov(desc, rng.randint(2, 24), -rng.uniform(lo, hi), "Servicios", "acc_corriente")
     if rng.random() < 0.6:
-        mov("Netflix", rng.randint(0, 25), -rng.choice([7.99, 12.99, 17.99]), "Suscripciones",
-            "acc_dolares" if len(accounts) > 2 else "acc_corriente", "USD" if len(accounts) > 2 else "PAB")
+        mov("Netflix", rng.randint(0, 25), -rng.choice([7.99, 12.99, 17.99]), "Suscripciones", "acc_corriente")
+    d_ap = rng.randint(1, 20)
+    mov("Aporte mensual a la cooperativa", d_ap, aporte_mensual, "Aporte", "acc_aportes")
+    mov("Débito aporte mensual", d_ap, -aporte_mensual, "Aporte")
+    if navidad:
+        d_nv = rng.randint(1, 20)
+        mov("Ahorro programado Navidad", d_nv, cuota_nav, "Ahorro", "acc_navidad")
+        mov("Débito ahorro navideño", d_nv, -cuota_nav, "Ahorro")
     if rng.random() < 0.6:
         nombre = rng.choice(["Luis Pérez", "María González", "Ana Rodríguez", "Carlos Batista", "José Castillo"])
         mov(f"Pago Móvil a {nombre}", rng.randint(0, 20), -rng.uniform(10, 80), "Pago Móvil")
@@ -475,11 +490,37 @@ def _dated_movements(movs: list) -> list:
     return out
 
 
+def _migrate_old_accounts(data: dict) -> bool:
+    """Perfiles antiguos: la 'Cuenta en Dolares' pasa a ser 'Cuenta de Aportaciones'."""
+    changed = False
+    for a in data.get("accounts", []):
+        if a.get("id") == "acc_dolares":
+            a.update({"id": "acc_aportes", "type": "Cuenta de Aportaciones", "currency": "PAB",
+                      "restricted": True, "monthly": 25.0})
+            a["number"] = "04-05" + a.get("number", "")[5:]
+            changed = True
+    if changed:
+        for m in data.get("movements", []):
+            if m.get("account") == "acc_dolares" or m.get("currency") == "USD":
+                m["account"], m["currency"] = "acc_corriente", "PAB"
+    return changed
+
+
 def user_profile_data(user) -> dict:
     """Perfil guardado del usuario; si no tiene (cuentas antiguas) se crea y se guarda."""
     if user.profile_json:
         try:
-            return json.loads(user.profile_json)
+            data = json.loads(user.profile_json)
+            if _migrate_old_accounts(data):
+                db = SessionLocal()
+                try:
+                    u = db.get(User, user.id)
+                    if u:
+                        u.profile_json = json.dumps(data, ensure_ascii=False)
+                        db.commit()
+                finally:
+                    db.close()
+            return data
         except ValueError:
             pass
     data = generate_profile()
@@ -1347,6 +1388,53 @@ def _is_number(v):
         return False
 
 
+# Iconos de linea (SVG en linea, sin librerias externas) para la consola.
+_ICONS = {
+    "shield": '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+    "bell": '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+    "clock": '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+    "pin": '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>',
+    "send": '<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>',
+    "zap": '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
+    "download": '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+    "refresh": '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+    "mail": '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 5L2 7"/>',
+    "key": '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+    "server": '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/>',
+    "globe": '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+    "flask": '<path d="M9 3h6M10 3v6L4 20a1 1 0 0 0 .9 1.5h14.2A1 1 0 0 0 20 20l-6-11V3"/>',
+    "check": '<circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/>',
+    "x": '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/>',
+    "activity": '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+    "chart": '<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/>',
+}
+
+
+def _svg(name, cls=""):
+    c = f' class="{cls}"' if cls else ""
+    return f'<svg viewBox="0 0 24 24"{c} aria-hidden="true">{_ICONS[name]}</svg>'
+
+
+def _severity(token):
+    """Nivel de severidad del evento segun el tipo de senuelo activado."""
+    t = token or ""
+    if t.startswith(PRUEBA_PREFIX):
+        return "Prueba", "s-test"
+    if t.startswith("Acceso_Servidor_ACH") or t.startswith("Credencial_Trampa"):
+        return "Crítica", "s-crit"
+    if t.startswith("Ruta_Trampa"):
+        return "Alta", "s-alta"
+    return "Media", "s-media"
+
+
+def _status(v):
+    if not v:
+        return '<span class="muted">&mdash;</span>'
+    if v.startswith("ok"):
+        return f'<span class="st ok" title="{html.escape(v)}">{_svg("check")}Enviado</span>'
+    return f'<span class="st bad" title="{html.escape(v[:300])}">{_svg("x")}Falló</span>'
+
+
 def _decoy_group(token):
     t = token or ""
     if t.startswith(PRUEBA_PREFIX):
@@ -1420,20 +1508,26 @@ async def panel(_: None = Depends(_panel_auth)):
     hoy_n = sum(1 for r in rows if r.timestamp and r.timestamp.date() == hoy)
     con_gps = sum(1 for r in rows if r.gps_lat is not None)
     trs = []
+    ahora_utc = datetime.datetime.utcnow()
     for r in rows:
-        mapa = (f'<a href="https://www.google.com/maps?q={r.gps_lat},{r.gps_long}" target="_blank" rel="noopener">mapa</a>'
-                if r.gps_lat is not None and r.gps_long is not None else "&mdash;")
+        mapa = (f'<a class="map" href="https://www.google.com/maps?q={r.gps_lat},{r.gps_long}" target="_blank" rel="noopener">{_svg("pin")}Ver mapa</a>'
+                if r.gps_lat is not None and r.gps_long is not None else '<span class="muted">Sin GPS</span>')
         lugar = ", ".join(x for x in (r.geo_city, r.geo_country) if x)
-        fecha = (r.timestamp - datetime.timedelta(hours=5)).strftime("%Y-%m-%d %H:%M") if r.timestamp else ""
+        fecha = (r.timestamp - datetime.timedelta(hours=5)).strftime("%d/%m/%Y %H:%M:%S") if r.timestamp else ""
+        nuevo = r.timestamp and (ahora_utc - r.timestamp).total_seconds() < 600
         tt = r.total_secs if r.total_secs is not None else r.server_secs
-        tiempo = "&mdash;" if tt is None else (f'<span class="{"ok" if tt < 5 else "bad"}">{tt:.2f} s</span>')
+        tiempo = "&mdash;" if tt is None else f'<span class="tag {"ok" if tt < 5 else "bad"}">{tt:.2f} s</span>'
+        sev, sev_cls = _severity(r.honeytoken_id)
         trs.append(
-            f"<tr><td>{r.id}</td><td>{e(fecha)}</td><td><b>{e(r.honeytoken_id)}</b><br><small>cuenta: {e(r.alert_email)}</small></td><td>{e(r.channel)}</td>"
-            f"<td>{e(r.ip_address)}</td><td>{e(lugar)}</td><td>{e(r.geo_isp)}</td>"
-            f"<td>{e(r.device_model)}<br><small>{e(r.os_version)}</small></td><td>{mapa}</td>"
-            f"<td>{_badge(r.telegram_status)}</td><td>{_badge(r.email_status)}</td><td>{tiempo}</td></tr>"
+            f"<tr><td class='muted'>{r.id}</td><td style='white-space:nowrap'>{e(fecha)}{'<span class=new>NUEVA</span>' if nuevo else ''}</td>"
+            f"<td><span class='sev {sev_cls}'>{sev}</span></td>"
+            f"<td><b>{e(_decoy_group(r.honeytoken_id))}</b><br><span class='mono muted'>{e(r.honeytoken_id)}</span>"
+            f"<br><span class='muted'>cuenta: {e(r.alert_email)}</span></td><td>{e(r.channel)}</td>"
+            f"<td class='mono'>{e(r.ip_address)}</td><td>{e(lugar)}</td><td class='muted'>{e(r.geo_isp)}</td>"
+            f"<td>{e(r.device_model)}<br><span class='muted'>{e(r.os_version)}</span></td><td>{mapa}</td>"
+            f"<td>{_status(r.telegram_status)}</td><td>{_status(r.email_status)}</td><td>{tiempo}</td></tr>"
         )
-    body = "".join(trs) or '<tr><td colspan="12" style="text-align:center;padding:30px">Sin alertas todavia.</td></tr>'
+    body = "".join(trs) or '<tr><td colspan="13" style="text-align:center;padding:36px;color:#94a3b8">Sin alertas todavía. Los señuelos están activos.</td></tr>'
     def cuenta(prefijo):
         return sum(n for t, n in por_token.items() if (t or "").startswith(prefijo))
     decoys = [
@@ -1444,56 +1538,95 @@ async def panel(_: None = Depends(_panel_auth)):
         ("Pruebas controladas", "Pruebas de intrusión lanzadas desde el modo jurado de la app (miden el tiempo de respuesta).", cuenta(PRUEBA_PREFIX)),
     ]
     decoy_html = "".join(
-        f"<div class='decoy'><span class='on'>&#9679; ACTIVO</span><b>{html.escape(n)}</b>"
-        f"<div class='d'>{html.escape(d)}</div><div class='n'>{c} activaciones</div></div>"
-        for n, d, c in decoys)
-    diag = "".join(f"<li>{'&#9989;' if ok else '&#10060;'} {html.escape(txt)}</li>" for ok, txt in config_report())
+        f"<div class='decoy'><div class='dh'><span class='ico t-{tone}'>{_svg(ic)}</span>"
+        f"<span class='live'><i></i>Activo</span></div><b>{html.escape(n)}</b>"
+        f"<div class='d'>{html.escape(d)}</div><div class='n'><span>{c}</span> activaciones</div></div>"
+        for (n, d, c), (ic, tone) in zip(decoys, [("server", "red"), ("key", "amber"), ("globe", "blue"),
+                                                  ("globe", "blue"), ("flask", "violet")]))
+    diag = "".join(f"<li>{_svg('check' if ok else 'x', 'ok' if ok else 'bad')}<span>{html.escape(txt)}</span></li>"
+                   for ok, txt in config_report())
+    ahora = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).strftime("%d/%m/%Y %H:%M")
+    kpi = lambda ic, tone, label, val, sub="": (
+        f"<div class='kpi'><span class='ico t-{tone}'>{_svg(ic)}</span><div><div class='kl'>{label}</div>"
+        f"<div class='kv'>{val}</div>{f'<div class=ks>{sub}</div>' if sub else ''}</div></div>")
+    kpis = "".join([
+        kpi("bell", "red", "Total de alertas", total, f"{hoy_n} hoy"),
+        kpi("pin", "blue", "Con ubicación GPS", con_gps, "de las últimas 200"),
+        kpi("clock", "violet", "Tiempo promedio", "&mdash;" if prom is None else f"{prom:.2f} s", "detección → aviso"),
+        kpi("zap", "green", "Alertas &lt; 5 s", pct(bajo5), "meta RNF-01"),
+        kpi("send", "sky", "Entregadas a Telegram", pct(efect), "efectividad del aviso"),
+    ])
     return f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>Panel de alertas - {html.escape(BANK_NAME)}</title>
+<meta http-equiv="refresh" content="60">
+<title>Consola de detección - {html.escape(BANK_NAME)}</title>
 <style>
-body{{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:0;background:#f1f5f9;color:#0f172a}}
-header{{background:#0e7a3a;color:#fff;padding:20px 28px}} h1{{margin:0;font-size:22px}}
-.kpis{{display:flex;gap:14px;padding:20px 28px;flex-wrap:wrap}}
-.kpi{{background:#fff;border-radius:12px;padding:14px 20px;min-width:150px;box-shadow:0 2px 6px rgba(0,0,0,.06)}}
-.kpi b{{display:block;font-size:26px;color:#0e7a3a}}
-.wrap{{padding:0 28px 28px;overflow-x:auto}}
-table{{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;font-size:13px}}
-th{{background:#e2e8f0;text-align:left;padding:10px}} td{{padding:10px;border-top:1px solid #e2e8f0;vertical-align:top}}
-a{{color:#0e7a3a}}
-.diag{{background:#fff;border-radius:12px;margin:0 28px 20px;padding:14px 20px;box-shadow:0 2px 6px rgba(0,0,0,.06);font-size:14px}}
-.diag ul{{margin:8px 0 12px;padding-left:4px;list-style:none}} .diag li{{margin:4px 0}}
-.btn{{display:inline-block;background:#0e7a3a;color:#fff;text-decoration:none;padding:8px 14px;border-radius:8px}}
-.ok{{color:#15803d;font-weight:600}}
-.sec{{margin:4px 28px 10px;font-size:16px}}
-.decoys{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;padding:0 28px 20px}}
-.decoy{{background:#fff;border-radius:12px;padding:14px 16px;box-shadow:0 2px 6px rgba(0,0,0,.06);border-left:5px solid #16a34a}}
-.decoy b{{display:block;margin-top:4px}} .decoy .d{{font-size:12px;color:#475569;margin-top:4px}}
-.charts{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;padding:0 28px 20px}}
-.chart{{background:#fff;border-radius:12px;padding:14px 16px;box-shadow:0 2px 6px rgba(0,0,0,.06)}}
-.chart h3{{margin:0 0 10px;font-size:14px}} .empty{{color:#94a3b8;font-size:13px}}
-.bar{{display:flex;align-items:center;gap:8px;font-size:12px;margin:4px 0}} .bl{{width:120px;color:#475569;flex-shrink:0}}
-.bt{{flex:1;background:#f1f5f9;border-radius:6px;height:14px;overflow:hidden}} .bf{{display:block;height:100%;border-radius:6px}}
-.bv{{width:56px;text-align:right;font-weight:700}}
-.decoy .n{{font-size:13px;font-weight:700;color:#0e7a3a;margin-top:8px}} .on{{font-size:11px;font-weight:800;color:#16a34a}} .bad{{color:#b91c1c;font-size:12px}}
+*{{box-sizing:border-box}}
+body{{font-family:Inter,system-ui,"Segoe UI",Roboto,Arial,sans-serif;margin:0;background:#f4f6fa;color:#0f172a;font-size:14px}}
+svg{{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}}
+.top{{background:#0b1220;color:#e2e8f0;padding:14px 28px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;border-bottom:3px solid #0e7a3a}}
+.brand{{display:flex;align-items:center;gap:12px}} .logo{{width:38px;height:38px;border-radius:10px;background:#0e7a3a;display:grid;place-items:center;color:#fff}}
+.logo svg{{width:22px;height:22px}} .brand h1{{margin:0;font-size:17px;color:#fff;letter-spacing:.2px}} .brand small{{color:#94a3b8;font-size:12px}}
+.sp{{flex:1}} .live{{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:#16a34a}}
+.top .live{{background:rgba(22,163,74,.12);color:#4ade80;padding:6px 12px;border-radius:999px;border:1px solid rgba(74,222,128,.25)}}
+.live i{{width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 0 0 currentColor;animation:p 1.8s infinite}}
+@keyframes p{{0%{{box-shadow:0 0 0 0 rgba(74,222,128,.6)}}70%{{box-shadow:0 0 0 8px rgba(74,222,128,0)}}100%{{box-shadow:0 0 0 0 rgba(74,222,128,0)}}}}
+.upd{{color:#94a3b8;font-size:12px}}
+.btn{{display:inline-flex;align-items:center;gap:7px;background:#0e7a3a;color:#fff;text-decoration:none;padding:8px 14px;border-radius:8px;font-weight:600;font-size:13px}}
+.btn.ghost{{background:transparent;border:1px solid #334155;color:#e2e8f0}} .btn svg{{width:16px;height:16px}}
+main{{padding:22px 28px 36px;max-width:1500px;margin:0 auto}}
+h2{{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:#64748b;margin:26px 0 12px;display:flex;align-items:center;gap:8px}}
+h2 svg{{width:16px;height:16px}}
+.card{{background:#fff;border:1px solid #e5e9f0;border-radius:12px}}
+.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}}
+.kpi{{background:#fff;border:1px solid #e5e9f0;border-radius:12px;padding:16px;display:flex;gap:14px;align-items:center}}
+.ico{{width:42px;height:42px;border-radius:10px;display:grid;place-items:center}} .ico svg{{width:21px;height:21px}}
+.t-red{{background:#fee2e2;color:#b91c1c}} .t-blue{{background:#dbeafe;color:#1d4ed8}} .t-violet{{background:#ede9fe;color:#6d28d9}}
+.t-green{{background:#dcfce7;color:#15803d}} .t-sky{{background:#e0f2fe;color:#0369a1}} .t-amber{{background:#fef3c7;color:#b45309}}
+.kl{{font-size:12px;color:#64748b;font-weight:600}} .kv{{font-size:24px;font-weight:800;margin-top:2px}} .ks{{font-size:11.5px;color:#94a3b8;margin-top:1px}}
+.charts{{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}}
+.chart{{padding:16px 18px}} .chart h3{{margin:0 0 12px;font-size:13.5px}} .empty{{color:#94a3b8;font-size:13px}}
+.bar{{display:flex;align-items:center;gap:10px;font-size:12px;margin:5px 0}} .bl{{width:118px;color:#475569;flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.bt{{flex:1;background:#f1f5f9;border-radius:4px;height:10px;overflow:hidden}} .bf{{display:block;height:100%;border-radius:4px}}
+.bv{{width:56px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}}
+.decoys{{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}}
+.decoy{{background:#fff;border:1px solid #e5e9f0;border-radius:12px;padding:16px}}
+.dh{{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}}
+.decoy b{{display:block}} .decoy .d{{font-size:12px;color:#64748b;margin-top:5px;line-height:1.45}}
+.decoy .n{{font-size:12px;color:#64748b;margin-top:10px;padding-top:10px;border-top:1px solid #f1f5f9}} .decoy .n span{{font-size:18px;font-weight:800;color:#0f172a}}
+.diag{{padding:16px 18px;display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start}}
+.diag ul{{margin:0;padding:0;list-style:none;flex:1;min-width:280px}} .diag li{{display:flex;gap:8px;align-items:flex-start;margin:6px 0;font-size:13px}}
+.ok{{color:#15803d}} .bad{{color:#b91c1c}}
+.tw{{overflow-x:auto}}
+table{{width:100%;border-collapse:collapse;font-size:13px}}
+th{{background:#f8fafc;text-align:left;padding:11px 12px;font-size:11.5px;text-transform:uppercase;letter-spacing:.5px;color:#64748b;border-bottom:1px solid #e5e9f0;white-space:nowrap}}
+td{{padding:11px 12px;border-bottom:1px solid #f1f5f9;vertical-align:top}} tr:hover td{{background:#fafbfd}}
+.mono{{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}} .muted{{color:#64748b;font-size:12px}}
+.sev{{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}}
+.s-crit{{background:#fee2e2;color:#b91c1c}} .s-alta{{background:#ffedd5;color:#c2410c}} .s-media{{background:#fef3c7;color:#a16207}} .s-test{{background:#ede9fe;color:#6d28d9}}
+.new{{background:#0e7a3a;color:#fff;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;margin-left:6px;vertical-align:middle}}
+.st{{display:inline-flex;align-items:center;gap:5px;font-size:12px}} .st svg{{width:16px;height:16px}}
+a{{color:#0e7a3a;font-weight:600}} a.map{{display:inline-flex;align-items:center;gap:4px;text-decoration:none}} a.map svg{{width:14px;height:14px}}
+.tag{{font-size:12px;font-weight:700}} .tag.ok{{color:#15803d}} .tag.bad{{color:#b91c1c}}
+footer{{text-align:center;color:#94a3b8;font-size:12px;padding:10px 0 30px}}
 </style></head><body>
-<header><h1>&#128737;&#65039; Panel de alertas &mdash; {html.escape(BANK_NAME)}</h1>
-<div style="opacity:.85;font-size:13px;margin-top:4px">Ultimas 200 activaciones del honeytoken (hora de Panama)</div></header>
-<div class="kpis"><div class="kpi">Total<b>{total}</b></div><div class="kpi">Hoy<b>{hoy_n}</b></div>
-<div class="kpi">Con GPS<b>{con_gps}</b></div>
-<div class="kpi">Tiempo promedio<b>{"&mdash;" if prom is None else f"{prom:.2f} s"}</b></div>
-<div class="kpi">Alertas &lt; 5 s (RNF-01)<b>{pct(bajo5)}</b></div>
-<div class="kpi">Entregadas a Telegram<b>{pct(efect)}</b></div>
-<div class="kpi" style="display:flex;align-items:center"><a class="btn" href="/panel/export.csv">&#11015;&#65039; Exportar evidencia (CSV)</a></div></div>
-<h2 class="sec">Gráficos</h2><div class="charts">
-<div class="chart"><h3>Activaciones por día (últimos 14 días)</h3>{chart_dias}</div>
-<div class="chart"><h3>Activaciones por tipo de señuelo</h3>{chart_grupo}</div>
-<div class="chart"><h3>Tiempo de respuesta (últimas 20 alertas, meta &lt; 5 s)</h3>{chart_tiempo}</div></div>
-<h2 class="sec">Señuelos (honeytokens)</h2><div class="decoys">{decoy_html}</div>
-<div class="diag"><b>Estado de las notificaciones</b><ul>{diag}</ul>
-<a class="btn" href="/panel/prueba-correo">Enviar correo de prueba</a></div>
-<div class="wrap"><table><tr><th>#</th><th>Fecha</th><th>Senuelo</th><th>Canal</th><th>IP</th><th>Ubicacion</th>
-<th>ISP</th><th>Dispositivo</th><th>GPS</th><th>Telegram</th><th>Correo</th><th>Tiempo</th></tr>{body}</table></div></body></html>"""
+<div class="top"><div class="brand"><span class="logo">{_svg('shield')}</span><div><h1>{html.escape(BANK_NAME)} &middot; Consola de detección</h1>
+<small>Honeytokens y alertas de intrusión</small></div></div><span class="sp"></span>
+<span class="live"><i></i>Monitoreo activo</span><span class="upd">Actualizado {ahora} (Panamá)</span>
+<a class="btn ghost" href="/panel">{_svg('refresh')}Actualizar</a><a class="btn" href="/panel/export.csv">{_svg('download')}Exportar evidencia (CSV)</a></div>
+<main>
+<div class="kpis">{kpis}</div>
+<h2>{_svg('chart')}Gráficos</h2><div class="charts">
+<div class="card chart"><h3>Activaciones por día (últimos 14 días)</h3>{chart_dias}</div>
+<div class="card chart"><h3>Activaciones por tipo de señuelo</h3>{chart_grupo}</div>
+<div class="card chart"><h3>Tiempo de respuesta (últimas 20 alertas, meta &lt; 5 s)</h3>{chart_tiempo}</div></div>
+<h2>{_svg('shield')}Señuelos desplegados</h2><div class="decoys">{decoy_html}</div>
+<h2>{_svg('activity')}Registro de eventos</h2>
+<div class="card tw"><table><tr><th>#</th><th>Fecha</th><th>Severidad</th><th>Señuelo</th><th>Canal</th><th>IP de origen</th><th>Ubicación</th>
+<th>Proveedor</th><th>Dispositivo</th><th>GPS</th><th>Telegram</th><th>Correo</th><th>Tiempo</th></tr>{body}</table></div>
+<h2>{_svg('mail')}Canales de notificación</h2>
+<div class="card diag"><ul>{diag}</ul><a class="btn" href="/panel/prueba-correo">{_svg('send')}Enviar correo de prueba</a></div>
+</main><footer>Uso exclusivo del equipo de seguridad. Esta página se actualiza sola cada 60 segundos.</footer></body></html>"""
 
 
 if __name__ == "__main__":

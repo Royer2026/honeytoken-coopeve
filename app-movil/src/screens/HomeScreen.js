@@ -18,13 +18,14 @@ const QUICK = [
   { id: 'more', icon: 'menu', label: 'Más', bg: '#f1f5f9', fg: '#334155' },
 ];
 
-const ACC_ICON = { acc_ahorro: 'piggy', acc_corriente: 'bank', acc_dolares: 'cash' };
+const ACC_ICON = { acc_ahorro: 'piggy', acc_corriente: 'bank', acc_aportes: 'coop', acc_navidad: 'gift' };
 const DEBT_ICON = { debt_tc: 'card', debt_personal: 'loan', debt_auto: 'car', debt_hipoteca: 'house' };
 // Color de acento por tipo de cuenta (fondo del icono / franja lateral).
 const ACC_TINT = {
   acc_ahorro: { bg: '#dcfce7', bar: '#16a34a' },
   acc_corriente: { bg: '#e0f2fe', bar: '#0284c7' },
-  acc_dolares: { bg: '#fef3c7', bar: '#d97706' },
+  acc_aportes: { bg: '#fef3c7', bar: '#b45309' },
+  acc_navidad: { bg: '#fee2e2', bar: '#b91c1c' },
 };
 
 const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];

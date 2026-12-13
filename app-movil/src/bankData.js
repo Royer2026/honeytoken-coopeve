@@ -5,13 +5,12 @@
 export const CATEGORY_ICON = {
   Compras: 'cart', Ingreso: 'salary', Suscripciones: 'tv', Transferencia: 'transfer',
   Combustible: 'fuel', Salud: 'health', 'Pago Móvil': 'phone', Servicios: 'receipt',
-  Préstamo: 'loan', Tarjeta: 'card',
+  Préstamo: 'loan', Tarjeta: 'card', Aporte: 'coop', Ahorro: 'gift',
 };
 
 // Cuenta desde la que salió (o a la que entró) cada movimiento.
 function accountIdFor(m) {
   if (m.account) return m.account;
-  if (m.currency === 'USD') return 'acc_dolares';
   if (['Ingreso', 'Compras', 'Salud'].includes(m.category)) return 'acc_ahorro';
   return 'acc_corriente';
 }
@@ -27,6 +26,8 @@ const METHOD = {
   Servicios: 'Pago de servicios',
   Préstamo: 'Débito a cuenta de ahorros',
   Tarjeta: 'Pago desde Banca en Línea',
+  Aporte: 'Débito automático mensual',
+  Ahorro: 'Débito automático mensual',
 };
 
 const LOCATION = {

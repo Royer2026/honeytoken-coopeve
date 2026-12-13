@@ -29,7 +29,7 @@ const ION = {
 // Los que no tienen un buen equivalente en Ionicons.
 const MCI = {
   piggy: 'piggy-bank-outline', bank: 'bank-outline', fuel: 'gas-station-outline',
-  health: 'pill', loan: 'hand-coin-outline',
+  health: 'pill', loan: 'hand-coin-outline', coop: 'account-group-outline',
 };
 
 // Por defecto los iconos son decorativos (van junto a un texto visible) y se

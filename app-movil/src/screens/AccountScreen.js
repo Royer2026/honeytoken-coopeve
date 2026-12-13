@@ -11,6 +11,14 @@ import { formatMoney } from '../utils';
 import { enrichAll } from '../bankData';
 import { toast } from '../notify';
 
+const RATE = {
+  acc_ahorro: '2.25 % anual', acc_aportes: 'Dividendo estimado 4.50 % anual', acc_navidad: '3.00 % anual',
+};
+const NOTE = {
+  acc_aportes: 'Son su capital como asociado de la cooperativa. No se pueden retirar mientras sea socio; generan dividendos cada año.',
+  acc_navidad: 'El saldo se libera el 1 de diciembre de cada año a su Cuenta de Ahorros.',
+};
+
 // Detalle de una cuenta: saldo, datos y sus movimientos.
 export default function AccountScreen({ profile, accountId, goBack, navigate }) {
   const acc = profile.accounts.find((a) => a.id === accountId) || profile.accounts[0];
@@ -27,11 +35,11 @@ export default function AccountScreen({ profile, accountId, goBack, navigate }) 
       <ScreenHeader title={acc.type} sub={acc.number} onBack={goBack} onHome={() => navigate('home')}>
         <PopIn style={styles.balanceBox}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.balLabel}>Saldo disponible</Text>
+            <Text style={styles.balLabel}>{acc.restricted ? 'Saldo acumulado' : 'Saldo disponible'}</Text>
             {show
               ? <CountUp style={styles.balance} value={acc.balance - held} format={(n) => formatMoney(n, acc.currency)} />
               : <Text style={styles.balance}>{acc.currency === 'USD' ? '$' : 'B/.'} •••••</Text>}
-            <Text style={styles.balSub}>Saldo total {show ? formatMoney(acc.balance, acc.currency) : '•••••'}{held ? ` · Retenido ${formatMoney(held)}` : ''}</Text>
+            <Text style={styles.balSub}>{acc.restricted ? 'No retirable · Débito mensual ' + formatMoney(acc.monthly || 0) : 'Saldo total '}{acc.restricted ? '' : show ? formatMoney(acc.balance, acc.currency) : '•••••'}{held ? ` · Retenido ${formatMoney(held)}` : ''}</Text>
             {overdraft && (
               <Text style={styles.overdraft}>En sobregiro · Límite {formatMoney(acc.overdraft_limit || 500)} · Interés 18 % anual</Text>
             )}
@@ -83,7 +91,11 @@ export default function AccountScreen({ profile, accountId, goBack, navigate }) 
           <Text style={styles.infoTitle}>Datos de la cuenta</Text>
           <Text style={styles.infoRow}>Titular: <Text style={styles.b}>{profile.fullName}</Text></Text>
           <Text style={styles.infoRow}>Moneda: <Text style={styles.b}>{acc.currency === 'USD' ? 'Dólares (USD)' : 'Balboas (PAB)'}</Text></Text>
-          <Text style={styles.infoRow}>Tasa de interés: <Text style={styles.b}>{acc.id === 'acc_ahorro' ? '2.25 % anual' : '0.00 %'}</Text></Text>
+          <Text style={styles.infoRow}>Tasa de interés: <Text style={styles.b}>{RATE[acc.id] || '0.00 %'}</Text></Text>
+          {acc.monthly ? (
+            <Text style={styles.infoRow}>Débito automático: <Text style={styles.b}>{formatMoney(acc.monthly)} al mes</Text></Text>
+          ) : null}
+          {NOTE[acc.id] ? <Text style={[styles.infoRow, styles.note]}>{NOTE[acc.id]}</Text> : null}
           <Text style={styles.infoRow}>Estado: <Text style={[styles.b, { color: colors.green }]}>Activa</Text></Text>
         </View>
       </ScrollView>
@@ -120,4 +132,5 @@ const styles = StyleSheet.create({
   infoTitle: { fontSize: 14, fontWeight: '800', color: colors.text, marginBottom: 8 },
   infoRow: { fontSize: 13, color: colors.muted, marginTop: 4 },
   b: { color: colors.text, fontWeight: '700' },
+  note: { marginTop: 6, fontSize: 12.5, lineHeight: 18, color: colors.muted || '#64748b' },
 });
