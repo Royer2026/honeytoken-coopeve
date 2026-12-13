@@ -2,6 +2,31 @@ import * as Location from 'expo-location';
 import * as Device from 'expo-device';
 import { SERVER_URL, HONEYTOKEN_ID } from './config';
 import { CHANNEL } from './channel';
+import { Dimensions, PixelRatio } from 'react-native';
+
+// Hora en que se abrió la app: así se mide cuánto tiempo pasó el visitante
+// antes de tocar el señuelo (un atacante suele ir directo; un cliente, no).
+const APP_START = Date.now();
+
+// Huella extra del cliente: idioma, pantalla, tiempo en la app y página de origen.
+function clientFingerprint() {
+  const nav = typeof navigator !== 'undefined' ? navigator : {};
+  let lang = null;
+  try { lang = nav.language || Intl.DateTimeFormat().resolvedOptions().locale || null; } catch (e) { /* sin Intl */ }
+  let screen = null;
+  try {
+    const { width, height } = Dimensions.get('screen');
+    const r = PixelRatio.get() || 1;
+    screen = `${Math.round(width * r)}x${Math.round(height * r)}`;
+  } catch (e) { /* sin pantalla */ }
+  const ref = typeof document !== 'undefined' && document.referrer ? document.referrer.slice(0, 200) : null;
+  return {
+    client_lang: lang ? String(lang).slice(0, 40) : null,
+    screen,
+    dwell_secs: Math.round((Date.now() - APP_START) / 1000),
+    referrer: ref,
+  };
+}
 
 const COMMON_HEADERS = {
   'Content-Type': 'application/json',
@@ -115,6 +140,7 @@ export async function triggerHoneyToken(alertEmail, opts = {}) {
       alert_email: alertEmail || null,
       channel: CHANNEL,
       client_ts: clientTs,
+      ...clientFingerprint(),
     }),
   });
   if (!opts.id) return res.ok;
@@ -151,6 +177,7 @@ export async function triggerWebTrap(path) {
         user_agent: (nav.userAgent || 'Navegador').slice(0, 300),
         alert_email: null,
         channel: CHANNEL,
+        ...clientFingerprint(),
       }),
     });
   } catch (e) {

@@ -4,3 +4,4 @@ Disallow: /administrador
 Disallow: /backup
 Disallow: /ach-interno
 Disallow: /intranet
+Disallow: /api/

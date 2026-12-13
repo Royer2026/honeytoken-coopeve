@@ -1,0 +1,21 @@
+﻿n,fecha,senuelo,dispositivo,respuesta_http_s,servidor_a_telegram_s,extremo_a_extremo_s,telegram,correo,ciudad_ip,gps
+1,2026-12-13 16:14:54,Prueba_Controlada_ACH,Samsung SM-A546E,0.446,0.834,3.358,ok,ok (gmail),Panama City,True
+2,2026-12-13 16:15:00,Prueba_Controlada_Credencial,iPhone 15,0.182,0.727,3.01,ok,ok (gmail),Panama City,True
+3,2026-12-13 16:15:06,Prueba_Controlada_Ruta,Navegador web,0.177,0.714,3.023,ok,ok (gmail),Panama City,True
+4,2026-12-13 16:15:11,Prueba_Controlada_APIKey,Script,0.179,0.692,2.584,ok,ok (gmail),Panama City,True
+5,2026-12-13 16:15:17,Prueba_Controlada_ACH,Samsung SM-A546E,0.188,0.701,3.054,ok,ok (gmail),Panama City,True
+6,2026-12-13 16:15:23,Prueba_Controlada_Credencial,iPhone 15,0.182,0.89,3.014,ok,ok (gmail),Panama City,True
+7,2026-12-13 16:15:29,Prueba_Controlada_Ruta,Navegador web,0.178,0.828,2.539,ok,ok (gmail),Panama City,True
+8,2026-12-13 16:15:37,Prueba_Controlada_APIKey,Script,0.203,3.535,5.653,ok,ok (gmail),Panama City,True
+9,2026-12-13 16:15:44,Prueba_Controlada_ACH,Samsung SM-A546E,0.19,0.837,3.454,ok,ok (gmail),Panama City,True
+10,2026-12-13 16:15:49,Prueba_Controlada_Credencial,iPhone 15,0.186,0.871,2.556,ok,ok (gmail),Panama City,True
+11,2026-12-13 16:15:55,Prueba_Controlada_Ruta,Navegador web,0.182,0.761,2.98,ok,ok (gmail),Panama City,True
+12,2026-12-13 16:16:01,Prueba_Controlada_APIKey,Script,0.185,0.738,2.585,ok,ok (gmail),Panama City,True
+13,2026-12-13 16:16:07,Prueba_Controlada_ACH,Samsung SM-A546E,0.184,0.867,2.98,ok,ok (gmail),Panama City,True
+14,2026-12-13 16:16:13,Prueba_Controlada_Credencial,iPhone 15,0.183,0.885,2.643,ok,ok (gmail),Panama City,True
+15,2026-12-13 16:16:19,Prueba_Controlada_Ruta,Navegador web,0.181,0.739,3.014,ok,ok (gmail),Panama City,True
+16,2026-12-13 16:16:24,Prueba_Controlada_APIKey,Script,0.177,0.727,2.723,ok,ok (gmail),Panama City,True
+17,2026-12-13 16:16:30,Prueba_Controlada_ACH,Samsung SM-A546E,0.182,0.703,2.57,ok,ok (gmail),Panama City,True
+18,2026-12-13 16:16:36,Prueba_Controlada_Credencial,iPhone 15,0.254,0.851,3.08,ok,ok (gmail),Panama City,True
+19,2026-12-13 16:16:42,Prueba_Controlada_Ruta,Navegador web,0.198,0.752,2.707,ok,ok (gmail),Panama City,True
+20,2026-12-13 16:16:48,Prueba_Controlada_APIKey,Script,0.236,0.731,3.036,ok,ok (gmail),Panama City,True

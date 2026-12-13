@@ -35,12 +35,27 @@ const DECOYS = [
     where: '/admin, /backup, /ach-interno, /api/v1/ach/export',
     what: 'Atrapan a escáneres automáticos y curiosos que exploran el servidor directamente.',
   },
+  {
+    name: 'API key falsa',
+    where: 'Comentario "olvidado" en el código de la página y en el documento trampa',
+    what: 'Una clave con formato real. Cualquier petición que la use recibe "clave revocada" y dispara la alerta.',
+  },
+  {
+    name: 'Documento trampa (Word)',
+    where: '/backup/Respaldo_claves_ACH.docx',
+    what: 'Un "respaldo de claves" con credenciales falsas. Avisa al descargarlo y otra vez al abrirlo (carga el membrete desde el servidor).',
+  },
+  {
+    name: 'Protección del panel',
+    where: 'Panel de seguridad /panel',
+    what: '5 contraseñas erróneas en 15 minutos bloquean esa IP y disparan una alerta de fuerza bruta.',
+  },
 ];
 
 // Objetivos del proyecto (Taller 4) y dónde se cumple cada uno en el prototipo.
 const OBJETIVOS = [
   { t: 'Analizar requerimientos y amenazas', c: 'Requisitos RF-01…RF-08 y RNF-01…RNF-07; matriz de riesgos de la app.' },
-  { t: 'Diseñar la arquitectura y ubicar los honeytokens', c: 'App → servidor FastAPI → base de datos → Telegram y correo; 4 señuelos ubicados.' },
+  { t: 'Diseñar la arquitectura y ubicar los honeytokens', c: 'App → servidor FastAPI → base de datos → Telegram y correo; 7 señuelos en app, página, servidor y documentos.' },
   { t: 'Implementar app, telemetría y bot de Telegram', c: 'React Native + Expo, captura de IP/GPS/dispositivo y alerta automática.' },
   { t: 'Validar con pruebas de intrusión controladas', c: 'Botón de prueba abajo: mide el tiempo real y lo guarda en el panel.' },
 ];
@@ -49,11 +64,11 @@ const REQS = [
   ['RF-01', 'Inicio de sesión con usuarios de prueba', 'Login, registro y cuenta demo'],
   ['RF-02', 'Saldos y movimientos simulados', 'Inicio, Cuentas y Movimientos'],
   ['RF-03', 'Transferencias simuladas', 'Transferir y Pago Móvil, con código por correo'],
-  ['RF-04', 'Honeytoken oculto', '4 señuelos (botón ACH, credenciales y rutas trampa)'],
-  ['RF-05', 'Captura de IP, fecha, modelo, SO y GPS', 'Además ciudad, ISP, idioma y zona horaria'],
+  ['RF-04', 'Honeytoken oculto', '7 señuelos: botón ACH, credenciales, rutas, API key, documento Word y panel'],
+  ['RF-05', 'Captura de IP, fecha, modelo, SO y GPS', 'Además ciudad, ISP, idioma, zona horaria, pantalla, tipo de cliente y tiempo en la app'],
   ['RF-06', 'Alerta a Telegram', 'Mensaje con mapa al grupo de seguridad (y correo)'],
   ['RF-07', 'Guardar cada alerta en base de datos', 'PostgreSQL en la nube (SQLite en local)'],
-  ['RF-08', 'Tabla y gráficos en el panel', 'Panel /panel con gráficos y exportación CSV'],
+  ['RF-08', 'Tabla y gráficos en el panel', 'Panel /panel con mapa de ataques, gráficos y exportación CSV'],
   ['RNF-01', 'Alerta en menos de 5 s', 'Medido en cada alerta; pruébelo abajo'],
   ['RNF-02', 'Telemetría solo al activar la trampa', 'GPS solo con permiso del sistema (Ley 81 de 2019)'],
   ['RNF-03', 'Servidor disponible (HTTP 200)', 'Estado "Servidor de alertas" arriba'],

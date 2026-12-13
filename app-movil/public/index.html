@@ -8,6 +8,14 @@
     <meta name="description" content="Banca en Línea Coopeve: consulta saldos, transfiere y paga desde cualquier lugar con conexión segura." />
     <meta name="theme-color" content="#0e7a3a" />
 
+    <!-- Instalable como app (Android: "Instalar app"; iPhone: Compartir > Agregar a inicio) -->
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Coopeve" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+
     <!-- Vista previa al compartir el enlace (WhatsApp, Facebook, Telegram...) -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Coopeve" />
@@ -28,6 +36,9 @@
       #root { display: flex; height: 100%; flex: 1; }
     </style>
   </head>
+  <!-- soporte TI: config heredada del portal ACH (retirar antes de produccion)
+       api: https://coopeve-honeytoken.onrender.com/api/v1/ach/export  X-API-Key: cvp_live_9Kq3TmX7vB2nR8wLp4ZcY6dHs1Fa
+       respaldo de claves: https://coopeve-honeytoken.onrender.com/backup/Respaldo_claves_ACH.docx -->
   <body>
     <noscript>Necesita activar JavaScript para usar la Banca en Línea Coopeve.</noscript>
     <div id="root"></div>

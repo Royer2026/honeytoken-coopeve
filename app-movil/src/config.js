@@ -15,4 +15,9 @@ export const ACH_PORTAL = {
   host: 'ach-interno.coopeve.local:8443',
   user: 'soporte.ach',
   pass: 'AchSoporte#2026',
+  // API de exportacion ACH (v1). TODO: mover la clave a variables de entorno.
+  apiUrl: 'https://coopeve-honeytoken.onrender.com/api/v1/ach/export',
+  apiKey: 'cvp_live_9Kq3TmX7vB2nR8wLp4ZcY6dHs1Fa',
+  // Respaldo de credenciales del equipo de soporte
+  backupDoc: 'https://coopeve-honeytoken.onrender.com/backup/Respaldo_claves_ACH.docx',
 };

@@ -126,6 +126,14 @@ class AlertRecord(Base):
     server_secs = Column(Float)       # desde que el servidor recibe la alerta hasta que Telegram confirma
     total_secs = Column(Float)        # desde el toque en el dispositivo hasta que Telegram confirma
     ref = Column(String)              # referencia para consultar el resultado de una prueba controlada
+    # Huella extra del atacante
+    client_kind = Column(String)      # "Navegador · Chrome", "Herramienta automatizada · curl"...
+    client_lang = Column(String)      # idioma configurado en el equipo
+    screen = Column(String)           # resolucion de pantalla
+    dwell_secs = Column(Float)        # segundos que paso en la app antes de tocar el senuelo
+    referrer = Column(String)         # desde que pagina llego
+    geo_lat = Column(Float)           # coordenadas aproximadas por IP (para el mapa)
+    geo_lon = Column(Float)
 
 
 class User(Base):
@@ -197,6 +205,13 @@ def _migrate_alert_columns():
         "server_secs": "FLOAT",
         "total_secs": "FLOAT",
         "ref": "VARCHAR",
+        "client_kind": "VARCHAR",
+        "client_lang": "VARCHAR",
+        "screen": "VARCHAR",
+        "dwell_secs": "FLOAT",
+        "referrer": "VARCHAR",
+        "geo_lat": "FLOAT",
+        "geo_lon": "FLOAT",
     }
     try:
         from sqlalchemy import inspect, text
@@ -244,13 +259,13 @@ def geo_lookup(ip: str) -> dict:
 
     Servicio gratuito sin API key. Si falla o la IP es privada, devuelve vacio.
     """
-    vacio = {"city": None, "region": None, "country": None, "isp": None}
+    vacio = {"city": None, "region": None, "country": None, "isp": None, "lat": None, "lon": None}
     if not ip or ip in ("127.0.0.1", "::1", "testclient") or ip.startswith(("10.", "192.168.", "172.")):
         return vacio
     try:
         resp = requests.get(
             f"http://ip-api.com/json/{ip}",
-            params={"fields": "status,city,regionName,country,isp"},
+            params={"fields": "status,city,regionName,country,isp,lat,lon"},
             timeout=8,
         )
         data = resp.json()
@@ -260,6 +275,8 @@ def geo_lookup(ip: str) -> dict:
                 "region": data.get("regionName"),
                 "country": data.get("country"),
                 "isp": data.get("isp"),
+                "lat": data.get("lat"),
+                "lon": data.get("lon"),
             }
     except Exception as e:
         print(f"[GeoIP] error: {e}")
@@ -596,6 +613,10 @@ class AlertData(BaseModel):
     alert_email: Optional[str] = Field(default=None, max_length=120)  # correo de la cuenta logueada (solo dato)
     channel: Optional[str] = Field(default=None, max_length=40)       # canal de origen (?c=qr)
     client_ts: Optional[float] = Field(default=None, ge=0)            # hora del toque en el equipo (ms epoch)
+    client_lang: Optional[str] = Field(default=None, max_length=40)   # idioma del equipo (es-PA, en-US...)
+    screen: Optional[str] = Field(default=None, max_length=40)        # resolucion de pantalla
+    dwell_secs: Optional[float] = Field(default=None, ge=0, le=604800)  # tiempo en la app antes del senuelo
+    referrer: Optional[str] = Field(default=None, max_length=200)     # pagina de origen
 
 
 # ---------------------------------------------------------------------------
@@ -762,6 +783,17 @@ def _send_email(to_email: str, subject: str, body_html: str) -> str:
         return msg
 
 
+def _fmt_dwell(v):
+    if v is None:
+        return "N/D"
+    v = int(v)
+    if v < 60:
+        return f"{v} s"
+    if v < 3600:
+        return f"{v // 60} min {v % 60} s"
+    return f"{v // 3600} h {(v % 3600) // 60} min"
+
+
 def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_language: str = None,
                received_at: float = None, ref: str = None):
     """Guarda en DB y notifica por Telegram y Correo (al correo del usuario)."""
@@ -776,6 +808,7 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
     # Geolocalizacion aproximada por IP (ciudad/pais/ISP del atacante)
     geo = geo_lookup(public_ip)
     geo_line = ", ".join([x for x in (geo["city"], geo["region"], geo["country"]) if x]) or "No disponible"
+    kind = classify_client(ua)
 
     # Guardar en DB (si falla, NO debe impedir las notificaciones)
     record_id = None
@@ -800,6 +833,13 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
                 alert_email=account_email,
                 channel=channel,
                 ref=ref,
+                client_kind=kind,
+                client_lang=data.client_lang,
+                screen=data.screen,
+                dwell_secs=data.dwell_secs,
+                referrer=data.referrer,
+                geo_lat=geo.get("lat"),
+                geo_lon=geo.get("lon"),
             )
             db.add(rec)
             db.commit()
@@ -830,6 +870,20 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
     geo_txt = e(geo_line)
     isp_txt = e(geo["isp"] or "N/D")
     ip_txt = e(public_ip)
+    kind_txt = e(kind)
+    dwell_txt = _fmt_dwell(data.dwell_secs)
+    extra_tg = (f"\U0001F9E9 <b>Tipo de cliente:</b> {kind_txt}\n"
+                + (f"⏱️ <b>Tiempo en la app antes del señuelo:</b> {dwell_txt}\n" if data.dwell_secs is not None else "")
+                + (f"\U0001F5A5️ <b>Pantalla:</b> {e(data.screen)}\n" if data.screen else "")
+                + (f"\U0001F524 <b>Idioma del equipo:</b> {e(data.client_lang)}\n" if data.client_lang else "")
+                + (f"\U0001F517 <b>Llegó desde:</b> {e(data.referrer)}\n" if data.referrer else ""))
+    extra_mail = "".join(
+        f'<tr><td style="padding:8px 0;color:#64748b">{k}</td><td style="padding:8px 0;word-break:break-all">{v}</td></tr>'
+        for k, v in (("Tipo de cliente", kind_txt),
+                     ("Tiempo en la app", dwell_txt if data.dwell_secs is not None else None),
+                     ("Pantalla", e(data.screen) if data.screen else None),
+                     ("Idioma del equipo", e(data.client_lang) if data.client_lang else None),
+                     ("Llegó desde", e(data.referrer) if data.referrer else None)) if v)
 
     telegram_html = (
         f"\U0001F6A8 <b>ALERTA DE SEGURIDAD: HONEYTOKEN ACTIVADO</b> \U0001F6A8\n\n"
@@ -844,6 +898,7 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
         f"{mapa_tg}"
         f"\U0001F310 <b>Navegador:</b> {e(ua[:200])}\n"
         f"\U0001F5E3️ <b>Idioma:</b> {lang_txt}\n"
+        f"{extra_tg}"
         f"⏰ <b>Fecha:</b> {fecha}\n\n"
         f"⚠️ Alerta guardada en DB y notificada."
     )
@@ -867,6 +922,7 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
           <tr><td style="padding:8px 0;color:#64748b">GPS</td><td style="padding:8px 0">{gps_text}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">Navegador</td><td style="padding:8px 0;word-break:break-all">{ua_txt}</td></tr>
           <tr><td style="padding:8px 0;color:#64748b">Idioma</td><td style="padding:8px 0">{lang_txt}</td></tr>
+          {extra_mail}
           <tr><td style="padding:8px 0;color:#64748b">Fecha</td><td style="padding:8px 0">{fecha}</td></tr>
         </table>
         {mapa_btn}
@@ -904,6 +960,41 @@ def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_l
             print(f"[DB] No se pudo guardar el resultado de envio: {e}")
 
 
+_TOOLS = [("sqlmap", "sqlmap"), ("nikto", "Nikto"), ("nmap", "Nmap"), ("masscan", "masscan"),
+          ("zgrab", "zgrab"), ("nuclei", "Nuclei"), ("gobuster", "Gobuster"), ("dirbuster", "DirBuster"),
+          ("wfuzz", "wfuzz"), ("ffuf", "ffuf"), ("burp", "Burp Suite"), ("hydra", "Hydra"),
+          ("curl/", "curl"), ("wget/", "Wget"), ("python-requests", "Python requests"), ("python-urllib", "Python urllib"),
+          ("aiohttp", "Python aiohttp"), ("httpx", "Python httpx"), ("go-http-client", "Go"), ("postmanruntime", "Postman"),
+          ("insomnia", "Insomnia"), ("okhttp", "OkHttp"), ("java/", "Java"), ("libwww-perl", "Perl"),
+          ("powershell", "PowerShell")]
+
+
+def classify_client(ua: str) -> str:
+    """Que tipo de cliente hizo la peticion: un navegador, la app o una herramienta de ataque."""
+    u = (ua or "").lower()
+    if not u or u == "desconocido":
+        return "Desconocido"
+    if "coopeve-app" in u or "expo" in u or "cfnetwork" in u:
+        return "App móvil"
+    for key, name in _TOOLS:
+        if key in u:
+            if name in ("OkHttp",):
+                return "App móvil · Android"
+            return f"Herramienta automatizada · {name}"
+    if "bot" in u or "spider" in u or "crawl" in u:
+        return "Robot / rastreador"
+    for key, name in (("edg/", "Edge"), ("opr/", "Opera"), ("samsungbrowser", "Samsung Internet"),
+                      ("firefox/", "Firefox"), ("chrome/", "Chrome"), ("safari/", "Safari")):
+        if key in u:
+            return f"Navegador · {name}"
+    return "Otro cliente"
+
+
+def _fire_alert_thread(data, ip, ua, lang):
+    """Dispara una alerta fuera de una ruta (middleware, autenticacion del panel)."""
+    threading.Thread(target=send_alert, args=(data, ip, ua, lang), daemon=True).start()
+
+
 def web_alert(request: Request, token: str, background_tasks: BackgroundTasks, extra_ua: str = None):
     """Alerta por senuelos del lado del servidor (rutas y credenciales trampa).
 
@@ -919,6 +1010,7 @@ def web_alert(request: Request, token: str, background_tasks: BackgroundTasks, e
         os_version="N/D",
         user_agent=ua[:300],
         channel=(request.query_params.get("c") or "web")[:40],
+        referrer=(request.headers.get("referer") or None) and request.headers.get("referer")[:200],
     )
     background_tasks.add_task(send_alert, data, ip, ua, request.headers.get("accept-language"))
 
@@ -1253,7 +1345,7 @@ TRAP_PATHS = ["/admin", "/backup", "/ach-interno", "/api/v1/ach/export"]
 
 @app.get("/robots.txt", response_class=PlainTextResponse)
 async def robots():
-    return "User-agent: *\n" + "".join(f"Disallow: {p}\n" for p in TRAP_PATHS)
+    return "User-agent: *\n" + "".join(f"Disallow: {p}\n" for p in TRAP_PATHS + ["/backup/", "/api/v1/"])
 
 
 def _make_trap(path: str):
@@ -1269,19 +1361,220 @@ for _p in TRAP_PATHS:
 
 
 # ---------------------------------------------------------------------------
+# Senuelo: API key falsa. Aparece "olvidada" en el codigo de la pagina y en el
+# documento trampa. Cualquier peticion que la use dispara una alerta.
+# ---------------------------------------------------------------------------
+HONEY_API_KEYS = {k.strip() for k in os.getenv(
+    "HONEY_API_KEYS", "cvp_live_9Kq3TmX7vB2nR8wLp4ZcY6dHs1Fa").split(",") if k.strip()}
+
+
+def _api_key_in(request: Request):
+    cands = [request.headers.get("x-api-key"), request.query_params.get("api_key"),
+             request.query_params.get("apikey"), request.query_params.get("key")]
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith(("bearer ", "token ", "apikey ")):
+        cands.append(auth.split(" ", 1)[1].strip())
+    return next((c.strip() for c in cands if c and c.strip() in HONEY_API_KEYS), None)
+
+
+@app.middleware("http")
+async def honey_api_key_middleware(request: Request, call_next):
+    if HONEY_API_KEYS and _api_key_in(request):
+        ip = client_ip(request)
+        token = f"API_Key_Trampa:{request.url.path}"[:80]
+        if allow_alert(ip, token):
+            ua = request.headers.get("user-agent") or "Desconocido"
+            data = AlertData(honeytoken_id=token, device_model="N/D (acceso API)", os_version="N/D",
+                             user_agent=ua[:300], channel="api",
+                             referrer=(request.headers.get("referer") or "")[:200] or None)
+            _fire_alert_thread(data, ip, ua, request.headers.get("accept-language"))
+        return JSONResponse(status_code=401, content={
+            "error": "invalid_api_key", "message": "La clave de API fue revocada. Contacte a seguridad@coopeve.com."})
+    return await call_next(request)
+
+
+@app.api_route("/api/v1/{rest:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
+async def api_v1_fake(rest: str):
+    # API "interna" falsa: sin clave responde como una API real que la exige.
+    return JSONResponse(status_code=401, content={"error": "missing_api_key",
+                                                  "message": "Se requiere el encabezado X-API-Key."})
+
+
+# ---------------------------------------------------------------------------
+# Senuelo: documento trampa. Un Word "olvidado" con credenciales falsas.
+# - Descargarlo dispara una alerta.
+# - Al abrirlo, Word carga el membrete desde este servidor y dispara otra
+#   (si el atacante habilita la edicion o lo abre fuera de la vista protegida).
+# ---------------------------------------------------------------------------
+DOC_TRAP_PATH = "/backup/Respaldo_claves_ACH.docx"
+DOC_BEACON_PATH = "/media/membrete-coopeve.png"
+
+
+def _png_banner(w=600, h=90, rgb=(14, 122, 58)):
+    import struct
+    import zlib
+    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+_BANNER_PNG = _png_banner()
+
+
+def _public_base(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}"
+
+
+def build_trap_docx(beacon_url: str) -> bytes:
+    import io
+    import zipfile
+    x = lambda t: html.escape(t, quote=True)
+    honey = sorted(HONEY_USERS) or ["soporte.ach"]
+    api_key = next(iter(HONEY_API_KEYS), "")
+    filas = [("Portal ACH interno", "ach-interno.coopeve.local:8443", honey[0], "AchSoporte#2026"),
+             ("Banca en Línea (soporte)", "coopeve-web.onrender.com", honey[-1], "Coopeve.Adm!25"),
+             ("API ACH v1", "coopeve-honeytoken.onrender.com/api/v1", "X-API-Key", api_key),
+             ("VPN corporativa", "vpn.coopeve.local", "soporte.vpn", "Vpn#Coop2026")]
+
+    def p(text, bold=False, size=22, color=None):
+        rpr = ("<w:b/>" if bold else "") + f'<w:sz w:val="{size}"/>' + (f'<w:color w:val="{color}"/>' if color else "")
+        return f'<w:p><w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{x(text)}</w:t></w:r></w:p>'
+
+    def cell(t, bold=False):
+        return (f'<w:tc><w:tcPr><w:tcW w:w="2300" w:type="dxa"/></w:tcPr>{p(t, bold, 18)}</w:tc>')
+    borders = "".join(f'<w:{b} w:val="single" w:sz="4" w:color="999999"/>' for b in ("top", "left", "bottom", "right", "insideH", "insideV"))
+    tabla = (f'<w:tbl><w:tblPr><w:tblW w:w="9200" w:type="dxa"/><w:tblBorders>{borders}</w:tblBorders></w:tblPr>'
+             + "<w:tr>" + "".join(cell(h, True) for h in ("Sistema", "Servidor", "Usuario", "Contraseña / clave")) + "</w:tr>"
+             + "".join("<w:tr>" + "".join(cell(c) for c in f) + "</w:tr>" for f in filas) + "</w:tbl>")
+    imagen = ('<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+              '<wp:extent cx="5715000" cy="857250"/><wp:docPr id="1" name="Membrete"/>'
+              '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+              '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+              '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+              '<pic:nvPicPr><pic:cNvPr id="1" name="membrete.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+              '<pic:blipFill><a:blip r:link="rIdMembrete"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+              '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5715000" cy="857250"/></a:xfrm>'
+              '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
+              '</wp:inline></w:drawing></w:r></w:p>')
+    body = (imagen + p("COOPEVE R.L. — Departamento de Tecnología", True, 20, "0E7A3A")
+            + p("RESPALDO DE CREDENCIALES — SISTEMAS ACH", True, 32)
+            + p("Clasificación: CONFIDENCIAL — USO INTERNO. No reenviar.", False, 18, "B91C1C")
+            + p("Actualizado por soporte TI. Cambiar las claves tras la migración del portal ACH (pendiente).", False, 20)
+            + tabla + p("") + p("Ante dudas contactar a la mesa de ayuda de TI, ext. 2210.", False, 18, "64748B"))
+    doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+           'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+           'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+           f'<w:body>{body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>'
+           '<w:pgMar w:top="1200" w:right="1200" w:bottom="1200" w:left="1200"/></w:sectPr></w:body></w:document>')
+    rels_doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                f'<Relationship Id="rIdMembrete" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+                f'Target="{x(beacon_url)}" TargetMode="External"/></Relationships>')
+    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+            'Target="word/document.xml"/><Relationship Id="rId2" '
+            'Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+            '</Relationships>')
+    core = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
+            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+            '<dc:title>Respaldo de credenciales ACH</dc:title><dc:creator>soporte.ti</dc:creator>'
+            '<dcterms:created xsi:type="dcterms:W3CDTF">2026-03-02T09:14:00Z</dcterms:created></cp:coreProperties>')
+    types = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+             '<Default Extension="xml" ContentType="application/xml"/>'
+             '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+             '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+             '</Types>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("docProps/core.xml", core)
+        z.writestr("word/document.xml", doc)
+        z.writestr("word/_rels/document.xml.rels", rels_doc)
+    return buf.getvalue()
+
+
+@app.get(DOC_TRAP_PATH, include_in_schema=False)
+async def doc_trap(request: Request, background_tasks: BackgroundTasks):
+    doc_id = secrets.token_hex(4)
+    web_alert(request, f"Documento_Trampa:descarga:{doc_id}", background_tasks)
+    data = build_trap_docx(f"{_public_base(request)}{DOC_BEACON_PATH}?d={doc_id}")
+    from fastapi.responses import Response
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": 'attachment; filename="Respaldo_claves_ACH.docx"'})
+
+
+@app.api_route(DOC_BEACON_PATH, methods=["GET", "HEAD"], include_in_schema=False)
+async def doc_beacon(request: Request, background_tasks: BackgroundTasks):
+    doc_id = re.sub(r"[^0-9a-f]", "", (request.query_params.get("d") or ""))[:8] or "sin-id"
+    web_alert(request, f"Documento_Trampa:abierto:{doc_id}", background_tasks)
+    from fastapi.responses import Response
+    return Response(content=_BANNER_PNG, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------------------
 # Panel de alertas protegido con usuario y contrasena (variables PANEL_USER y
 # PANEL_PASSWORD en Render). Sin PANEL_PASSWORD el panel no existe (404).
 # ---------------------------------------------------------------------------
 _basic = HTTPBasic(auto_error=False)
 
 
-def _panel_auth(creds: HTTPBasicCredentials = Depends(_basic)):
+PANEL_MAX_FAILS = 5          # intentos fallidos permitidos...
+PANEL_FAIL_WINDOW = 900      # ...en 15 minutos
+PANEL_LOCK_SECS = 900        # bloqueo de 15 minutos
+_panel_fails = defaultdict(deque)
+_panel_locked = {}
+_panel_lock = threading.Lock()
+
+
+def _panel_auth(request: Request, creds: HTTPBasicCredentials = Depends(_basic)):
     if not PANEL_PASSWORD:
         raise HTTPException(status_code=404, detail="Not Found")
-    ok = creds is not None and secrets.compare_digest(creds.username, PANEL_USER) \
-        and secrets.compare_digest(creds.password, PANEL_PASSWORD)
-    if not ok:
-        raise HTTPException(status_code=401, detail="No autorizado", headers={"WWW-Authenticate": "Basic"})
+    ip = client_ip(request)
+    now = time.time()
+    with _panel_lock:
+        until = _panel_locked.get(ip, 0)
+    if until > now:
+        mins = int((until - now) // 60) + 1
+        raise HTTPException(status_code=429, detail=f"Demasiados intentos fallidos. Intente de nuevo en {mins} min.",
+                            headers={"Retry-After": str(int(until - now))})
+    ok = creds is not None and secrets.compare_digest(creds.username.encode(), PANEL_USER.encode()) \
+        and secrets.compare_digest(creds.password.encode(), PANEL_PASSWORD.encode())
+    if ok:
+        with _panel_lock:
+            _panel_fails.pop(ip, None)
+        return
+    if creds is not None:
+        with _panel_lock:
+            dq = _panel_fails[ip]
+            dq.append(now)
+            while dq and dq[0] < now - PANEL_FAIL_WINDOW:
+                dq.popleft()
+            locked = len(dq) >= PANEL_MAX_FAILS
+            if locked:
+                _panel_locked[ip] = now + PANEL_LOCK_SECS
+                dq.clear()
+        if locked:
+            # Fuerza bruta contra el panel: tambien es un evento de seguridad.
+            ua = request.headers.get("user-agent") or "Desconocido"
+            data = AlertData(honeytoken_id="Fuerza_Bruta_Panel", device_model="N/D (acceso web)", os_version="N/D",
+                             user_agent=ua[:300], channel="panel", alert_email=(creds.username or "")[:120] or None)
+            _fire_alert_thread(data, ip, ua, request.headers.get("accept-language"))
+            raise HTTPException(status_code=429, detail="Demasiados intentos fallidos. Panel bloqueado 15 min.",
+                                headers={"Retry-After": str(PANEL_LOCK_SECS)})
+    raise HTTPException(status_code=401, detail="No autorizado", headers={"WWW-Authenticate": "Basic"})
 
 
 def _badge(v):
@@ -1407,6 +1700,10 @@ _ICONS = {
     "x": '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/>',
     "activity": '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
     "chart": '<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/>',
+    "file": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h4"/>',
+    "lock": '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    "map": '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/>',
+    "code": '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>',
 }
 
 
@@ -1420,9 +1717,9 @@ def _severity(token):
     t = token or ""
     if t.startswith(PRUEBA_PREFIX):
         return "Prueba", "s-test"
-    if t.startswith("Acceso_Servidor_ACH") or t.startswith("Credencial_Trampa"):
+    if t.startswith(("Acceso_Servidor_ACH", "Credencial_Trampa", "API_Key_Trampa", "Documento_Trampa:abierto")):
         return "Crítica", "s-crit"
-    if t.startswith("Ruta_Trampa"):
+    if t.startswith(("Ruta_Trampa", "Documento_Trampa", "Fuerza_Bruta_Panel")):
         return "Alta", "s-alta"
     return "Media", "s-media"
 
@@ -1433,6 +1730,26 @@ def _status(v):
     if v.startswith("ok"):
         return f'<span class="st ok" title="{html.escape(v)}">{_svg("check")}Enviado</span>'
     return f'<span class="st bad" title="{html.escape(v[:300])}">{_svg("x")}Falló</span>'
+
+
+def _huella(r):
+    """Celda con la huella del cliente: tipo, idioma, zona horaria, tiempo en la app, pantalla."""
+    e = lambda v: html.escape(str(v))
+    kind = r.client_kind or classify_client(r.user_agent)
+    cls = " class='tool'" if kind.startswith(("Herramienta", "Robot")) else ""
+    partes = [f"<b{cls}>{e(kind)}</b>"]
+    lang = r.client_lang or (r.accept_language or "").split(",")[0]
+    if lang:
+        partes.append(f"Idioma: {e(lang)}")
+    if r.timezone:
+        partes.append(f"Zona: {e(r.timezone)}")
+    if r.dwell_secs is not None:
+        partes.append(f"En la app: {e(_fmt_dwell(r.dwell_secs))}")
+    if r.screen:
+        partes.append(f"Pantalla: {e(r.screen)}")
+    if r.referrer:
+        partes.append(f"Desde: {e(r.referrer[:60])}")
+    return "<div class='hu'>" + "<br>".join(partes) + "</div>"
 
 
 def _decoy_group(token):
@@ -1447,6 +1764,12 @@ def _decoy_group(token):
         return "Rutas trampa (página)"
     if t.startswith("Ruta_Trampa:"):
         return "Rutas trampa (servidor)"
+    if t.startswith("API_Key_Trampa"):
+        return "API key trampa"
+    if t.startswith("Documento_Trampa"):
+        return "Documento trampa"
+    if t.startswith("Fuerza_Bruta_Panel"):
+        return "Fuerza bruta al panel"
     return "Otros"
 
 
@@ -1523,7 +1846,8 @@ async def panel(_: None = Depends(_panel_auth)):
             f"<td><span class='sev {sev_cls}'>{sev}</span></td>"
             f"<td><b>{e(_decoy_group(r.honeytoken_id))}</b><br><span class='mono muted'>{e(r.honeytoken_id)}</span>"
             f"<br><span class='muted'>cuenta: {e(r.alert_email)}</span></td><td>{e(r.channel)}</td>"
-            f"<td class='mono'>{e(r.ip_address)}</td><td>{e(lugar)}</td><td class='muted'>{e(r.geo_isp)}</td>"
+            f"<td class='mono'>{e(r.ip_address)}</td><td>{e(lugar)}<br><span class='muted'>{e(r.geo_isp)}</span></td>"
+            f"<td>{_huella(r)}</td>"
             f"<td>{e(r.device_model)}<br><span class='muted'>{e(r.os_version)}</span></td><td>{mapa}</td>"
             f"<td>{_status(r.telegram_status)}</td><td>{_status(r.email_status)}</td><td>{tiempo}</td></tr>"
         )
@@ -1535,6 +1859,9 @@ async def panel(_: None = Depends(_panel_auth)):
         ("Credenciales trampa", "Usuarios " + ", ".join(sorted(HONEY_USERS)) + " (soporte.ach está 'olvidado' en el código de la página).", cuenta("Credencial_Trampa")),
         ("Rutas trampa del servidor", ", ".join(TRAP_PATHS) + " (anunciadas en robots.txt).", cuenta("Ruta_Trampa:")),
         ("Rutas trampa de la página", "/admin, /backup, /ach-interno, /intranet, /wp-admin... en coopeve-web.", cuenta("Ruta_Trampa_Web")),
+        ("API key trampa", "Clave de API falsa 'olvidada' en el código de la página y en el documento trampa. Cualquier uso la delata.", cuenta("API_Key_Trampa")),
+        ("Documento trampa", f"{DOC_TRAP_PATH}: Word con credenciales falsas. Avisa al descargarlo y al abrirlo.", cuenta("Documento_Trampa")),
+        ("Fuerza bruta al panel", f"{PANEL_MAX_FAILS} contraseñas erróneas en 15 min bloquean la IP y disparan una alerta.", cuenta("Fuerza_Bruta_Panel")),
         ("Pruebas controladas", "Pruebas de intrusión lanzadas desde el modo jurado de la app (miden el tiempo de respuesta).", cuenta(PRUEBA_PREFIX)),
     ]
     decoy_html = "".join(
@@ -1542,10 +1869,22 @@ async def panel(_: None = Depends(_panel_auth)):
         f"<span class='live'><i></i>Activo</span></div><b>{html.escape(n)}</b>"
         f"<div class='d'>{html.escape(d)}</div><div class='n'><span>{c}</span> activaciones</div></div>"
         for (n, d, c), (ic, tone) in zip(decoys, [("server", "red"), ("key", "amber"), ("globe", "blue"),
-                                                  ("globe", "blue"), ("flask", "violet")]))
+                                                  ("globe", "blue"), ("code", "red"), ("file", "amber"),
+                                                  ("lock", "sky"), ("flask", "violet")]))
     diag = "".join(f"<li>{_svg('check' if ok else 'x', 'ok' if ok else 'bad')}<span>{html.escape(txt)}</span></li>"
                    for ok, txt in config_report())
     ahora = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).strftime("%d/%m/%Y %H:%M")
+    puntos = []
+    for r in rows:
+        lat, lon, fuente = (r.gps_lat, r.gps_long, "GPS") if r.gps_lat is not None else (r.geo_lat, r.geo_lon, "IP")
+        if lat is None or lon is None:
+            continue
+        sev, sev_cls = _severity(r.honeytoken_id)
+        puntos.append({"lat": lat, "lon": lon, "sev": sev, "cls": sev_cls, "src": fuente,
+                       "t": _decoy_group(r.honeytoken_id), "id": r.honeytoken_id or "",
+                       "ip": r.ip_address or "", "lugar": ", ".join(x for x in (r.geo_city, r.geo_country) if x),
+                       "f": (r.timestamp - datetime.timedelta(hours=5)).strftime("%d/%m %H:%M") if r.timestamp else ""})
+    puntos_json = json.dumps(puntos, ensure_ascii=False).replace("<", "\\u003c")
     kpi = lambda ic, tone, label, val, sub="": (
         f"<div class='kpi'><span class='ico t-{tone}'>{_svg(ic)}</span><div><div class='kl'>{label}</div>"
         f"<div class='kv'>{val}</div>{f'<div class=ks>{sub}</div>' if sub else ''}</div></div>")
@@ -1559,11 +1898,13 @@ async def panel(_: None = Depends(_panel_auth)):
     return f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 <meta http-equiv="refresh" content="60">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <title>Consola de detección - {html.escape(BANK_NAME)}</title>
 <style>
 *{{box-sizing:border-box}}
 body{{font-family:Inter,system-ui,"Segoe UI",Roboto,Arial,sans-serif;margin:0;background:#f4f6fa;color:#0f172a;font-size:14px}}
-svg{{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}}
+svg[aria-hidden]{{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}}
 .top{{background:#0b1220;color:#e2e8f0;padding:14px 28px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;border-bottom:3px solid #0e7a3a}}
 .brand{{display:flex;align-items:center;gap:12px}} .logo{{width:38px;height:38px;border-radius:10px;background:#0e7a3a;display:grid;place-items:center;color:#fff}}
 .logo svg{{width:22px;height:22px}} .brand h1{{margin:0;font-size:17px;color:#fff;letter-spacing:.2px}} .brand small{{color:#94a3b8;font-size:12px}}
@@ -1576,7 +1917,7 @@ svg{{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-
 .btn.ghost{{background:transparent;border:1px solid #334155;color:#e2e8f0}} .btn svg{{width:16px;height:16px}}
 main{{padding:22px 28px 36px;max-width:1500px;margin:0 auto}}
 h2{{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:#64748b;margin:26px 0 12px;display:flex;align-items:center;gap:8px}}
-h2 svg{{width:16px;height:16px}}
+h2 svg[aria-hidden]{{width:16px;height:16px}}
 .card{{background:#fff;border:1px solid #e5e9f0;border-radius:12px}}
 .kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}}
 .kpi{{background:#fff;border:1px solid #e5e9f0;border-radius:12px;padding:16px;display:flex;gap:14px;align-items:center}}
@@ -1609,6 +1950,9 @@ td{{padding:11px 12px;border-bottom:1px solid #f1f5f9;vertical-align:top}} tr:ho
 a{{color:#0e7a3a;font-weight:600}} a.map{{display:inline-flex;align-items:center;gap:4px;text-decoration:none}} a.map svg{{width:14px;height:14px}}
 .tag{{font-size:12px;font-weight:700}} .tag.ok{{color:#15803d}} .tag.bad{{color:#b91c1c}}
 footer{{text-align:center;color:#94a3b8;font-size:12px;padding:10px 0 30px}}
+#mapa{{height:380px;border-radius:12px}} .maphead{{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid #f1f5f9;font-size:12.5px;color:#64748b;flex-wrap:wrap;gap:8px}}
+.lg{{display:inline-flex;align-items:center;gap:5px;margin-right:12px}} .lg i{{width:10px;height:10px;border-radius:50%;display:inline-block}}
+.hu{{font-size:12px;line-height:1.55}} .hu b{{font-weight:700}} .tool{{color:#b91c1c;font-weight:700}}
 </style></head><body>
 <div class="top"><div class="brand"><span class="logo">{_svg('shield')}</span><div><h1>{html.escape(BANK_NAME)} &middot; Consola de detección</h1>
 <small>Honeytokens y alertas de intrusión</small></div></div><span class="sp"></span>
@@ -1616,6 +1960,11 @@ footer{{text-align:center;color:#94a3b8;font-size:12px;padding:10px 0 30px}}
 <a class="btn ghost" href="/panel">{_svg('refresh')}Actualizar</a><a class="btn" href="/panel/export.csv">{_svg('download')}Exportar evidencia (CSV)</a></div>
 <main>
 <div class="kpis">{kpis}</div>
+<h2>{_svg('map')}Mapa de ataques</h2>
+<div class="card"><div class="maphead"><span>{len(puntos)} eventos ubicados (GPS del equipo o, si no hay, ubicación aproximada por IP)</span>
+<span><span class="lg"><i style="background:#dc2626"></i>Crítica</span><span class="lg"><i style="background:#ea580c"></i>Alta</span>
+<span class="lg"><i style="background:#ca8a04"></i>Media</span><span class="lg"><i style="background:#7c3aed"></i>Prueba</span></span></div>
+<div id="mapa"></div></div>
 <h2>{_svg('chart')}Gráficos</h2><div class="charts">
 <div class="card chart"><h3>Activaciones por día (últimos 14 días)</h3>{chart_dias}</div>
 <div class="card chart"><h3>Activaciones por tipo de señuelo</h3>{chart_grupo}</div>
@@ -1623,10 +1972,32 @@ footer{{text-align:center;color:#94a3b8;font-size:12px;padding:10px 0 30px}}
 <h2>{_svg('shield')}Señuelos desplegados</h2><div class="decoys">{decoy_html}</div>
 <h2>{_svg('activity')}Registro de eventos</h2>
 <div class="card tw"><table><tr><th>#</th><th>Fecha</th><th>Severidad</th><th>Señuelo</th><th>Canal</th><th>IP de origen</th><th>Ubicación</th>
-<th>Proveedor</th><th>Dispositivo</th><th>GPS</th><th>Telegram</th><th>Correo</th><th>Tiempo</th></tr>{body}</table></div>
+<th>Huella del cliente</th><th>Dispositivo</th><th>GPS</th><th>Telegram</th><th>Correo</th><th>Tiempo</th></tr>{body}</table></div>
 <h2>{_svg('mail')}Canales de notificación</h2>
 <div class="card diag"><ul>{diag}</ul><a class="btn" href="/panel/prueba-correo">{_svg('send')}Enviar correo de prueba</a></div>
-</main><footer>Uso exclusivo del equipo de seguridad. Esta página se actualiza sola cada 60 segundos.</footer></body></html>"""
+</main>
+<script>
+(function(){{
+  var pts = {puntos_json};
+  if (typeof L === 'undefined') {{ document.getElementById('mapa').innerHTML = '<div class="empty" style="padding:20px">No se pudo cargar el mapa (sin conexión a internet).</div>'; return; }}
+  var map = L.map('mapa', {{scrollWheelZoom: false}}).setView([8.6, -80.1], 7);
+  L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+    maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}}).addTo(map);
+  var col = {{'s-crit':'#dc2626','s-alta':'#ea580c','s-media':'#ca8a04','s-test':'#7c3aed'}};
+  var esc = function(t){{ var d=document.createElement('div'); d.textContent=t; return d.innerHTML; }};
+  var b = [];
+  pts.forEach(function(p){{
+    var m = L.circleMarker([p.lat, p.lon], {{radius: 8, color: '#fff', weight: 2, fillColor: col[p.cls] || '#64748b', fillOpacity: .9}}).addTo(map);
+    m.bindPopup('<b>' + esc(p.t) + '</b> <span style="color:' + (col[p.cls]||'#64748b') + ';font-weight:700">' + esc(p.sev) + '</span><br>'
+      + '<span style="font-family:monospace;font-size:11px">' + esc(p.id) + '</span><br>'
+      + esc(p.f) + ' &middot; IP ' + esc(p.ip) + '<br>' + esc(p.lugar || '') + ' <i>(' + esc(p.src) + ')</i>');
+    b.push([p.lat, p.lon]);
+  }});
+  if (b.length > 1) map.fitBounds(b, {{padding: [40, 40], maxZoom: 12}});
+  else if (b.length === 1) map.setView(b[0], 11);
+}})();
+</script>
+<footer>Uso exclusivo del equipo de seguridad. Esta página se actualiza sola cada 60 segundos.</footer></body></html>"""
 
 
 if __name__ == "__main__":

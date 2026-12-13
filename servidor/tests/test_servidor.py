@@ -288,6 +288,93 @@ def _():
         main.GMAIL_SCRIPT_URL = main.GMAIL_SCRIPT_SECRET = ""
 
 
+def esperar_alerta(ip, prefijo, segundos=4):
+    """Las alertas del middleware y del panel se guardan en otro hilo: se espera un poco."""
+    import time as _t
+    fin = _t.time() + segundos
+    while _t.time() < fin:
+        db = main.SessionLocal()
+        try:
+            r = db.query(main.AlertRecord).filter(main.AlertRecord.ip_address == ip,
+                                                  main.AlertRecord.honeytoken_id.like(prefijo + "%")).first()
+        finally:
+            db.close()
+        if r:
+            return r
+        _t.sleep(0.1)
+    return None
+
+
+@prueba("Señuelo", "API key falsa: responde 401 creíble y dispara alerta")
+def _():
+    key = next(iter(main.HONEY_API_KEYS))
+    ip = nueva_ip()
+    s, b, _h = call("GET", "/api/v1/cuentas", headers={"x-api-key": key}, ip=ip)
+    assert s == 401 and "revocada" in b, f"{s} {b}"
+    assert esperar_alerta(ip, "API_Key_Trampa"), "no se registro la alerta de API key"
+    s, b, _h = call("GET", "/api/v1/cuentas", ip=nueva_ip())
+    assert s == 401 and "X-API-Key" in b, "sin clave debe pedirla como una API real"
+
+
+@prueba("Señuelo", "Documento trampa: avisa al descargarlo y al abrirlo")
+def _():
+    import io, zipfile
+    ip = nueva_ip()
+    s, b, h = call("GET", main.DOC_TRAP_PATH, ip=ip)
+    assert s == 200 and "wordprocessingml" in h.get("content-type", ""), f"descarga dio {s}"
+    r = esperar_alerta(ip, "Documento_Trampa:descarga")
+    assert r, "la descarga no genero alerta"
+    # el Word debe enlazar el membrete del servidor (asi avisa al abrirse)
+    st, raw = None, None
+    import asyncio as _a
+    ip2 = nueva_ip()
+    s2, _b2, h2 = call("GET", main.DOC_BEACON_PATH + "?d=abcd1234", ip=ip2)
+    assert s2 == 200 and h2.get("content-type") == "image/png", "el membrete no responde"
+    assert esperar_alerta(ip2, "Documento_Trampa:abierto:abcd1234"), "abrir el documento no genero alerta"
+    doc = main.build_trap_docx("https://x.test/media/membrete-coopeve.png?d=1")
+    z = zipfile.ZipFile(io.BytesIO(doc))
+    rels = z.read("word/_rels/document.xml.rels").decode()
+    assert 'TargetMode="External"' in rels and "membrete-coopeve.png" in rels, "falta el enlace externo"
+    assert "soporte.ach" in z.read("word/document.xml").decode(), "faltan las credenciales falsas"
+
+
+@prueba("Seguridad", "Panel: 5 claves erróneas bloquean la IP y disparan alerta")
+def _():
+    import base64 as _b64
+    ip = nueva_ip()
+    mala = {"authorization": "Basic " + _b64.b64encode(b"seguridad:incorrecta").decode()}
+    for i in range(main.PANEL_MAX_FAILS - 1):
+        s, _b, _h = call("GET", "/panel", headers=mala, ip=ip)
+        assert s == 401, f"intento {i + 1} dio {s}"
+    s, _b, _h = call("GET", "/panel", headers=mala, ip=ip)
+    assert s == 429, f"el quinto intento debia bloquear y dio {s}"
+    s, _b, _h = call("GET", "/panel", headers=PANEL, ip=ip)
+    assert s == 429, "bloqueada, ni con la clave correcta debe entrar"
+    assert esperar_alerta(ip, "Fuerza_Bruta_Panel"), "no hubo alerta de fuerza bruta"
+    s, _b, _h = call("GET", "/panel", headers=PANEL, ip=nueva_ip())
+    assert s == 200, "otra IP debe poder entrar"
+
+
+@prueba("RF-05", "Huella del atacante: tipo de cliente, idioma, pantalla y tiempo en la app")
+def _():
+    assert main.classify_client("sqlmap/1.7#stable (https://sqlmap.org)").startswith("Herramienta")
+    assert main.classify_client("curl/8.4.0") == "Herramienta automatizada · curl"
+    assert "Chrome" in main.classify_client("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/131.0 Safari/537.36")
+    ip = nueva_ip()
+    datos = dict(ALERTA, client_lang="es-PA", screen="412x915", dwell_secs=83, referrer="https://wa.me/")
+    s, _b, _h = call("POST", "/alert", datos, ip=ip)
+    assert s == 200
+    db = main.SessionLocal()
+    try:
+        r = db.query(main.AlertRecord).filter(main.AlertRecord.ip_address == ip).first()
+    finally:
+        db.close()
+    assert r.client_lang == "es-PA" and r.screen == "412x915" and r.dwell_secs == 83, "faltan datos de huella"
+    assert r.client_kind and r.referrer == "https://wa.me/"
+    s, b, _h = call("GET", "/panel", headers=PANEL)
+    assert "Mapa de ataques" in b and "Huella del cliente" in b, "el panel no muestra mapa o huella"
+
+
 if __name__ == "__main__":
     for t in TODAS:
         t()
