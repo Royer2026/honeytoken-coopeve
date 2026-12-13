@@ -49,11 +49,11 @@ export default function AccountScreen({ profile, accountId, goBack, navigate }) 
             <Text style={styles.aTxt}>Transferir</Text>
           </Touch>
           <Touch style={styles.action} onPress={() => toast('Número de cuenta copiado.', 'copy')} hitSlop={0}>
-            <View style={[styles.aIcon, { backgroundColor: '#e0f2fe' }]}><Icon name="copy" size={19} /></View>
+            <View style={[styles.aIcon, { backgroundColor: '#e0f2fe' }]}><Icon name="copy" size={19} color="#0369a1" /></View>
             <Text style={styles.aTxt}>Copiar n.º</Text>
           </Touch>
           <Touch style={styles.action} onPress={() => toast('Estado de cuenta enviado a su correo.', 'download')} hitSlop={0}>
-            <View style={[styles.aIcon, { backgroundColor: '#fef3c7' }]}><Icon name="download" size={19} /></View>
+            <View style={[styles.aIcon, { backgroundColor: '#fef3c7' }]}><Icon name="download" size={19} color="#b45309" /></View>
             <Text style={styles.aTxt}>Estado de cuenta</Text>
           </Touch>
         </FadeIn>

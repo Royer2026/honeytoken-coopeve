@@ -23,7 +23,7 @@ export default function HelpScreen({ goBack, navigate }) {
         <FadeIn style={styles.contactRow}>
           {[['phone', 'Llamar', 'Línea de atención Coopeve: marque *2667 desde su celular.'], ['chat', 'Chat', 'Un asesor le escribirá en breve.'], ['location', 'Sucursales', 'Sucursal más cercana: Vía España.']].map(([icon, t, msg]) => (
             <Touch key={t} style={[styles.contact, shadowSoft]} onPress={() => toast(msg, icon)} hitSlop={0}>
-              <Icon name={icon} size={22} />
+              <Icon name={icon} size={22} color={colors.primary} />
               <Text style={styles.contactTxt}>{t}</Text>
             </Touch>
           ))}

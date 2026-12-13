@@ -62,7 +62,7 @@ export default function PromoScreen({ kind = 'oro', goBack, navigate }) {
       <ScreenHeader title={p.title} sub={p.sub} bg={p.bg} onBack={goBack} onHome={() => navigate('home')}>
         {kind === 'xmas' && <Snowfall count={14} />}
         <PopIn style={styles.hero}>
-          <View style={styles.heroIcon}><Icon name={p.icon} size={30} /></View>
+          <View style={styles.heroIcon}><Icon name={p.icon} size={30} color={kind === 'xmas' ? '#b91c1c' : '#1f2937'} /></View>
           <Text style={styles.heroTitle}>{p.hero}</Text>
           <Text style={styles.heroSub}>{p.heroSub}</Text>
         </PopIn>
@@ -71,7 +71,7 @@ export default function PromoScreen({ kind = 'oro', goBack, navigate }) {
         <Text style={styles.section}>Beneficios</Text>
         {p.benefits.map(([icon, t, d], i) => (
           <FadeIn key={t} delay={80 + i * 70} style={[styles.benefit, shadow]}>
-            <View style={styles.bIcon}><Icon name={icon} size={20} /></View>
+            <View style={styles.bIcon}><Icon name={icon} size={20} color={colors.primary} /></View>
             <View style={{ flex: 1 }}>
               <Text style={styles.bTitle}>{t}</Text>
               <Text style={styles.bDesc}>{d}</Text>

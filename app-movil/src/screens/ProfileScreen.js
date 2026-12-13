@@ -34,7 +34,7 @@ export default function ProfileScreen({ profile, goBack, navigate }) {
         <FadeIn style={[styles.box, shadow]}>
           {rows.map(([icon, k, v], i) => (
             <View key={k} style={[styles.row, i < rows.length - 1 && styles.divider]}>
-              <View style={styles.icon}><Icon name={icon} size={18} /></View>
+              <View style={styles.icon}><Icon name={icon} size={18} color={colors.primary} /></View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.k}>{k}</Text>
                 <Text style={styles.v}>{v}</Text>

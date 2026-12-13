@@ -60,15 +60,15 @@ export default function MovementDetailScreen({ movement: m, goBack, navigate }) 
 
         <FadeIn delay={140} style={styles.actions}>
           <Touch style={styles.action} onPress={() => toast('Comprobante guardado en Descargas.')} hitSlop={0}>
-            <Icon name="download" size={20} />
+            <Icon name="download" size={20} color={colors.primary} />
             <Text style={styles.actionTxt}>Comprobante</Text>
           </Touch>
           <Touch style={styles.action} onPress={() => navigate('account', { accountId: m.account.id })} hitSlop={0}>
-            <Icon name="bank" size={20} />
+            <Icon name="bank" size={20} color={colors.primary} />
             <Text style={styles.actionTxt}>Ver cuenta</Text>
           </Touch>
           <Touch style={styles.action} onPress={report} hitSlop={0}>
-            <Icon name="flag" size={20} />
+            <Icon name="flag" size={20} color={colors.red} />
             <Text style={styles.actionTxt}>Reportar</Text>
           </Touch>
         </FadeIn>

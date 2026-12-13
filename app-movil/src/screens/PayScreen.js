@@ -10,11 +10,11 @@ import { notify, toast } from '../notify';
 
 // Pago de servicios (empresas ficticias).
 const SERVICES = [
-  { id: 'luz', icon: 'bolt', name: 'Electricidad', company: 'Energía del Istmo', due: 64.2, bg: '#fef3c7' },
-  { id: 'agua', icon: 'water', name: 'Agua', company: 'Aguas Metropolitanas', due: 18.5, bg: '#e0f2fe' },
-  { id: 'internet', icon: 'wifi', name: 'Internet y TV', company: 'ConectaPlus', due: 49.99, bg: '#ede9fe' },
-  { id: 'cel', icon: 'mobile', name: 'Celular', company: 'MóvilPa', due: 25.0, bg: '#dcfce7' },
-  { id: 'tarjeta', icon: 'card', name: 'Tarjeta Coopeve Oro', company: 'Pago mínimo', due: 120.0, bg: '#fee2e2' },
+  { id: 'luz', icon: 'bolt', name: 'Electricidad', company: 'Energía del Istmo', due: 64.2, bg: '#fef3c7', fg: '#b45309' },
+  { id: 'agua', icon: 'water', name: 'Agua', company: 'Aguas Metropolitanas', due: 18.5, bg: '#e0f2fe', fg: '#0369a1' },
+  { id: 'internet', icon: 'wifi', name: 'Internet y TV', company: 'ConectaPlus', due: 49.99, bg: '#ede9fe', fg: '#6d28d9' },
+  { id: 'cel', icon: 'mobile', name: 'Celular', company: 'MóvilPa', due: 25.0, bg: '#dcfce7', fg: '#15803d' },
+  { id: 'tarjeta', icon: 'card', name: 'Tarjeta Coopeve Oro', company: 'Pago mínimo', due: 120.0, bg: '#fee2e2', fg: '#b91c1c' },
 ];
 
 export default function PayScreen({ profile, goBack, navigate, onTx }) {
@@ -89,7 +89,7 @@ export default function PayScreen({ profile, goBack, navigate, onTx }) {
         <ScrollView contentContainerStyle={{ padding: 16 }} keyboardShouldPersistTaps="handled">
           <FadeIn style={[styles.box, shadow]}>
             <View style={styles.dueRow}>
-              <View style={[styles.svcIcon, { backgroundColor: svc.bg }]}><Icon name={svc.icon} size={22} /></View>
+              <View style={[styles.svcIcon, { backgroundColor: svc.bg }]}><Icon name={svc.icon} size={22} color={svc.fg} /></View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.dueLabel}>Saldo pendiente</Text>
                 <Text style={styles.due}>{formatMoney(svc.due)}</Text>
@@ -120,7 +120,7 @@ export default function PayScreen({ profile, goBack, navigate, onTx }) {
           <FadeIn key={s.id} delay={i * 60}>
             <Touch style={[styles.svc, shadowSoft]} onPress={() => choose(s)} hitSlop={0}
               pressedStyle={{ opacity: 0.85, transform: [{ scale: 0.98 }] }} accessibilityLabel={`Pagar ${s.name}`}>
-              <View style={[styles.svcIcon, { backgroundColor: s.bg }]}><Icon name={s.icon} size={22} /></View>
+              <View style={[styles.svcIcon, { backgroundColor: s.bg }]}><Icon name={s.icon} size={22} color={s.fg} /></View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.svcName}>{s.name}</Text>
                 <Text style={styles.svcCo}>{s.company}</Text>

@@ -207,7 +207,7 @@ export default function HomeScreen({ profile, navigate }) {
           accessibilityLabel={`${acc.type} ${acc.number}. Ver movimientos de la cuenta`}>
           <View style={[styles.accBar, { backgroundColor: (ACC_TINT[acc.id] || ACC_TINT.acc_ahorro).bar }]} />
           <View style={[styles.accIconBox, { backgroundColor: (ACC_TINT[acc.id] || ACC_TINT.acc_ahorro).bg }]}>
-            <Icon name={ACC_ICON[acc.id] || 'card'} size={18} />
+            <Icon name={ACC_ICON[acc.id] || 'card'} size={20} color={(ACC_TINT[acc.id] || ACC_TINT.acc_ahorro).bar} />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.accType}>{acc.type}</Text>
@@ -233,7 +233,7 @@ export default function HomeScreen({ profile, navigate }) {
               accessibilityLabel={`${d.type}. Saldo adeudado ${formatMoney(d.balance)}. Ver detalle`}>
               <View style={[styles.accBar, { backgroundColor: '#dc2626' }]} />
               <View style={[styles.accIconBox, { backgroundColor: '#fee2e2' }]}>
-                <Icon name={DEBT_ICON[d.id] || 'loan'} size={18} />
+                <Icon name={DEBT_ICON[d.id] || 'loan'} size={20} color="#dc2626" />
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.accType}>{d.type}</Text>

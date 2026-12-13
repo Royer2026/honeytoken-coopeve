@@ -113,7 +113,7 @@ export default function DebtScreen({ profile, debtId, goBack, navigate, onTx }) 
 
         <FadeIn delay={80}>
           <View style={[styles.due, shadowSoft]}>
-            <Icon name="calendar" size={22} />
+            <Icon name="calendar" size={24} color="#b45309" />
             <View style={{ flex: 1, marginLeft: 12 }}>
               <Text style={styles.dueLabel}>{isCard ? 'Pago mínimo' : 'Próxima cuota'}</Text>
               <Text style={styles.dueAmount}>{formatMoney(payment)}</Text>
