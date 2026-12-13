@@ -8,6 +8,8 @@ from dotenv import load_dotenv
 import sys
 import os
 import copy
+import json
+import random
 import html
 import time
 import secrets
@@ -26,7 +28,7 @@ import ssl
 from email.message import EmailMessage
 import requests
 import datetime
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime
+from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, Text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
@@ -134,6 +136,9 @@ class User(Base):
     password = Column(String)
     full_name = Column(String)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    # Perfil bancario ficticio generado al azar al registrarse (JSON). Se guarda
+    # para que la cuenta muestre siempre los mismos saldos, deudas y tarjetas.
+    profile_json = Column(Text)
 
 
 
@@ -210,6 +215,25 @@ def _migrate_alert_columns():
 
 
 _migrate_alert_columns()
+
+
+def _migrate_user_columns():
+    """Agrega users.profile_json en bases creadas antes de esta version."""
+    try:
+        from sqlalchemy import inspect, text
+        insp = inspect(engine)
+        if "users" not in insp.get_table_names():
+            return
+        if "profile_json" in {c["name"] for c in insp.get_columns("users")}:
+            return
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN profile_json TEXT"))
+        print("[DB] Columna users.profile_json agregada.")
+    except Exception as e:
+        print(f"[DB] No se pudo migrar users: {e}")
+
+
+_migrate_user_columns()
 
 
 def geo_lookup(ip: str) -> dict:
@@ -297,12 +321,183 @@ DEMO_USERS = {
 }
 
 
-def build_profile(full_name: str, email: str) -> dict:
+# ---------------------------------------------------------------------------
+# Perfil bancario aleatorio y realista (Panama, B/. = USD)
+# ---------------------------------------------------------------------------
+def _cuota(principal: float, tasa_anual: float, meses: int) -> float:
+    """Cuota mensual fija de un prestamo (sistema frances)."""
+    i = tasa_anual / 100 / 12
+    return round(principal * i / (1 - (1 + i) ** -meses), 2)
+
+
+def _num(rng, prefijo: str) -> str:
+    return f"{prefijo} **** **** {rng.randint(1000, 9999)}"
+
+
+def generate_profile(rng: random.Random = None) -> dict:
+    """Crea saldos, deudas, tarjetas y movimientos plausibles para un cliente.
+
+    Las cuentas de deposito tienen saldo positivo (la corriente puede estar en
+    sobregiro) y las deudas (prestamos y saldo de tarjeta) van en negativo.
+    """
+    rng = rng or random.Random()
+    r2 = lambda x: round(x, 2)
+    salario = rng.choice(range(650, 4201, 25))           # salario mensual
+    quincena = r2(salario / 2)
+
+    # --- Cuentas de deposito ---
+    ahorro = r2(min(salario * rng.lognormvariate(0.6, 0.8), 60000))
+    ahorro = max(ahorro, r2(rng.uniform(35, 180)))
+    if rng.random() < 0.25:   # sobregiro en la cuenta corriente
+        corriente = -r2(rng.uniform(45, 480))
+    else:
+        corriente = r2(rng.uniform(60, salario * 1.4))
+    accounts = [
+        {"id": "acc_ahorro", "type": "Cuenta de Ahorros", "number": _num(rng, "04-01"), "currency": "PAB",
+         "balance": ahorro, "kind": "deposit"},
+        {"id": "acc_corriente", "type": "Cuenta Corriente", "number": _num(rng, "04-01"), "currency": "PAB",
+         "balance": corriente, "kind": "deposit",
+         **({"overdraft_limit": 500.0} if corriente < 0 else {})},
+    ]
+    if rng.random() < 0.5:
+        accounts.append({"id": "acc_dolares", "type": "Cuenta en Dolares", "number": _num(rng, "04-02"),
+                         "currency": "USD", "balance": r2(rng.uniform(40, 6500)), "kind": "deposit"})
+
+    # --- Deudas (saldo negativo = lo que el cliente debe) ---
+    hoy = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).date()
+    debts = []
+    limite = rng.choice([500, 750, 1000, 1500, 2500, 3500, 5000])
+    usado = r2(limite * rng.uniform(0.05, 0.92))
+    tc_last4 = rng.randint(1000, 9999)
+    debts.append({
+        "id": "debt_tc", "type": "Tarjeta de Crédito Coopeve Oro", "kind": "credit",
+        "number": f"5312 **** **** {tc_last4}", "currency": "PAB", "balance": -usado,
+        "limit": float(limite), "available": r2(limite - usado),
+        "min_payment": r2(max(25.0, usado * 0.03)), "rate": 24.0,
+        "next_due": (hoy + datetime.timedelta(days=rng.randint(3, 27))).isoformat(),
+    })
+    # Capacidad de pago: como un banco, las cuotas no pasan del ~45 % del salario.
+    capacidad = [salario * 0.45 - max(25.0, usado * 0.03)]
+
+    def prestamo(did, tipo, monto_min, monto_max, tasa_min, tasa_max, plazos):
+        tasa = round(rng.uniform(tasa_min, tasa_max), 2)
+        meses = rng.choice(plazos)
+        i = tasa / 100 / 12
+        alcanza = capacidad[0] * (1 - (1 + i) ** -meses) / i   # monto maximo que puede pagar
+        monto_max = min(monto_max, alcanza)
+        if monto_max < monto_min:
+            return None
+        monto = round(rng.uniform(monto_min, monto_max) / 100) * 100
+        pagadas = rng.randint(2, int(meses * 0.85))
+        cuota = _cuota(monto, tasa, meses)
+        capacidad[0] -= cuota
+        saldo = monto * (1 + i) ** pagadas - cuota * ((1 + i) ** pagadas - 1) / i
+        return {
+            "id": did, "type": tipo, "kind": "loan", "number": _num(rng, "07-11"), "currency": "PAB",
+            "balance": -r2(max(saldo, cuota)), "original": float(monto), "rate": tasa,
+            "monthly_payment": cuota, "term_months": meses, "paid_installments": pagadas,
+            "next_due": (hoy + datetime.timedelta(days=rng.randint(2, 28))).isoformat(),
+        }
+    candidatos = []
+    if salario >= 1500 and rng.random() < 0.3:
+        candidatos.append(("debt_hipoteca", "Préstamo Hipotecario", 60000, 220000, 5.25, 7.5, [240, 300, 360]))
+    if rng.random() < 0.35:
+        candidatos.append(("debt_auto", "Préstamo de Auto", 8000, 38000, 6.5, 9.75, [60, 72, 84]))
+    if rng.random() < 0.7:
+        candidatos.append(("debt_personal", "Préstamo Personal", 1000, 20000, 9.5, 16.5, [36, 48, 60, 72, 84]))
+    for c in candidatos:
+        loan = prestamo(*c)
+        if loan:
+            debts.append(loan)
+
+    cards = [
+        {"id": "card_1", "brand": "VISA", "name": "Coopeve Clasica", "number": f"4521 **** **** {rng.randint(1000, 9999)}",
+         "expiry": f"{rng.randint(1, 12):02d}/{rng.randint(27, 31)}", "type": "Debito"},
+        {"id": "card_2", "brand": "Mastercard", "name": "Coopeve Oro", "number": f"5312 **** **** {tc_last4}",
+         "expiry": f"{rng.randint(1, 12):02d}/{rng.randint(27, 31)}", "type": "Credito",
+         "limit": float(limite), "balance": -usado},
+    ]
+
+    # --- Movimientos de los ultimos ~25 dias (days_ago se convierte en fecha al iniciar sesion) ---
+    movs = []
+    def mov(desc, days, amount, category, account="acc_ahorro", currency="PAB"):
+        movs.append({"desc": desc, "days_ago": days, "amount": r2(amount), "currency": currency,
+                     "category": category, "account": account})
+    empresa = rng.choice(["Coopeve S.A.", "Grupo Rey", "Copa Airlines", "Ministerio de Educación",
+                          "Cable & Wireless", "Caja de Seguro Social", "Banco Agrícola"])
+    d1 = rng.randint(0, 3)
+    mov(f"Pago salario {empresa}", d1, quincena, "Ingreso")
+    mov(f"Pago salario {empresa}", d1 + 15, quincena, "Ingreso")
+    tiendas = [("Supermercado Super 99", "Compras", 25, 160), ("Supermercado El Rey", "Compras", 20, 140),
+               ("Riba Smith", "Compras", 30, 190), ("Farmacia Arrocha", "Salud", 8, 65),
+               ("Gasolinera Terpel", "Combustible", 20, 60), ("Gasolinera Delta", "Combustible", 15, 55),
+               ("Restaurante El Trapiche", "Compras", 18, 75), ("Novey", "Compras", 12, 120),
+               ("Pedidos Ya", "Compras", 9, 38)]
+    for _ in range(rng.randint(5, 9)):
+        desc, cat, lo, hi = rng.choice(tiendas)
+        mov(desc, rng.randint(0, 25), -rng.uniform(lo, hi), cat,
+            "acc_ahorro" if rng.random() < 0.6 else "acc_corriente")
+    for desc, lo, hi in [("ENSA - Electricidad", 35, 140), ("IDAAN - Agua", 9, 25), ("+Móvil - Celular", 20, 55)]:
+        if rng.random() < 0.8:
+            mov(desc, rng.randint(2, 24), -rng.uniform(lo, hi), "Servicios", "acc_corriente")
+    if rng.random() < 0.6:
+        mov("Netflix", rng.randint(0, 25), -rng.choice([7.99, 12.99, 17.99]), "Suscripciones",
+            "acc_dolares" if len(accounts) > 2 else "acc_corriente", "USD" if len(accounts) > 2 else "PAB")
+    if rng.random() < 0.6:
+        nombre = rng.choice(["Luis Pérez", "María González", "Ana Rodríguez", "Carlos Batista", "José Castillo"])
+        mov(f"Pago Móvil a {nombre}", rng.randint(0, 20), -rng.uniform(10, 80), "Pago Móvil")
+    for d in debts:
+        if d["kind"] == "loan":
+            mov(f"Pago {d['type']}", rng.randint(3, 24), -d["monthly_payment"], "Préstamo")
+        else:
+            mov("Pago Tarjeta de Crédito Coopeve Oro", rng.randint(3, 24),
+                -max(d["min_payment"], r2(rng.uniform(d["min_payment"], max(d["min_payment"], usado * 0.4)))), "Tarjeta")
+    movs.sort(key=lambda m: m["days_ago"])
+    for i, m in enumerate(movs, 1):
+        m["id"] = i
+    return {"accounts": accounts, "debts": debts, "cards": cards, "movements": movs}
+
+
+def _dated_movements(movs: list) -> list:
+    hoy = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).date()
+    out = []
+    for m in movs:
+        item = {k: v for k, v in m.items() if k != "days_ago"}
+        item["date"] = (hoy - datetime.timedelta(days=m.get("days_ago", 0))).isoformat()
+        out.append(item)
+    return out
+
+
+def user_profile_data(user) -> dict:
+    """Perfil guardado del usuario; si no tiene (cuentas antiguas) se crea y se guarda."""
+    if user.profile_json:
+        try:
+            return json.loads(user.profile_json)
+        except ValueError:
+            pass
+    data = generate_profile()
+    db = SessionLocal()
+    try:
+        u = db.get(User, user.id)
+        if u:
+            u.profile_json = json.dumps(data, ensure_ascii=False)
+            db.commit()
+    finally:
+        db.close()
+    return data
+
+
+def build_profile(full_name: str, email: str, data: dict = None) -> dict:
     full_name = (full_name or "Cliente Coopeve").strip()
     parts = full_name.split()
     first_name = " ".join(parts[:2]) if parts else full_name
-    profile = copy.deepcopy(BASE_PROFILE)
-    profile["movements"] = recent_movements()
+    if data:
+        profile = copy.deepcopy(data)
+        profile["movements"] = _dated_movements(profile.get("movements", []))
+    else:
+        profile = copy.deepcopy(BASE_PROFILE)
+        profile["debts"] = []
+        profile["movements"] = recent_movements()
     profile["fullName"] = full_name
     profile["firstName"] = first_name
     profile["email"] = email or ""
@@ -720,17 +915,19 @@ async def register(data: RegisterData):
         existing = db.query(User).filter(User.username == username).first()
         if existing:
             raise HTTPException(status_code=409, detail="Ese usuario ya existe.")
+        perfil = generate_profile()
         db.add(User(
             username=username,
             email=data.email.strip(),
             password=hash_password(data.password),
             full_name=data.full_name.strip(),
+            profile_json=json.dumps(perfil, ensure_ascii=False),
         ))
         db.commit()
     finally:
         db.close()
     # Auto-login: devolvemos el perfil ya listo
-    return {"status": "success", "profile": build_profile(data.full_name, data.email)}
+    return {"status": "success", "profile": build_profile(data.full_name, data.email, perfil)}
 
 
 @app.post("/login")
@@ -746,7 +943,9 @@ async def login(creds: LoginData, request: Request, background_tasks: Background
     # 1) Usuario demo
     demo = DEMO_USERS.get(username)
     if demo and demo["password"] == creds.password:
-        return {"status": "success", "profile": build_profile(demo["full_name"], demo["email"])}
+        # Perfil fijo para la cuenta demo (misma semilla = mismos saldos siempre).
+        datos = generate_profile(random.Random(f"demo-{username}"))
+        return {"status": "success", "profile": build_profile(demo["full_name"], demo["email"], datos)}
 
     # 2) Usuario registrado en la DB
     db = SessionLocal()
@@ -755,7 +954,7 @@ async def login(creds: LoginData, request: Request, background_tasks: Background
     finally:
         db.close()
     if user and check_password(creds.password, user.password):
-        return {"status": "success", "profile": build_profile(user.full_name, user.email)}
+        return {"status": "success", "profile": build_profile(user.full_name, user.email, user_profile_data(user))}
 
     raise HTTPException(status_code=401, detail="Usuario o contrasena incorrectos")
 

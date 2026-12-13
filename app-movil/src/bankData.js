@@ -5,6 +5,7 @@
 export const CATEGORY_ICON = {
   Compras: 'cart', Ingreso: 'salary', Suscripciones: 'tv', Transferencia: 'transfer',
   Combustible: 'fuel', Salud: 'health', 'Pago Móvil': 'phone', Servicios: 'receipt',
+  Préstamo: 'loan', Tarjeta: 'card',
 };
 
 // Cuenta desde la que salió (o a la que entró) cada movimiento.
@@ -24,6 +25,8 @@ const METHOD = {
   'Pago Móvil': 'Pago Móvil Coopeve',
   Ingreso: 'Depósito / acreditación',
   Servicios: 'Pago de servicios',
+  Préstamo: 'Débito a cuenta de ahorros',
+  Tarjeta: 'Pago desde Banca en Línea',
 };
 
 const LOCATION = {

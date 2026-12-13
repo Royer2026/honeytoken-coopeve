@@ -19,7 +19,8 @@ export default function AccountScreen({ profile, accountId, goBack, navigate }) 
   const income = movements.filter((m) => m.amount > 0).reduce((s, m) => s + m.amount, 0);
   const expense = movements.filter((m) => m.amount < 0).reduce((s, m) => s + Math.abs(m.amount), 0);
   // Saldo retenido ficticio (cheques en canje, etc.)
-  const held = acc.id === 'acc_corriente' ? 150 : 0;
+  const held = acc.id === 'acc_corriente' && acc.balance > 300 ? 150 : 0;
+  const overdraft = acc.balance < 0;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -31,6 +32,9 @@ export default function AccountScreen({ profile, accountId, goBack, navigate }) 
               ? <CountUp style={styles.balance} value={acc.balance - held} format={(n) => formatMoney(n, acc.currency)} />
               : <Text style={styles.balance}>{acc.currency === 'USD' ? '$' : 'B/.'} •••••</Text>}
             <Text style={styles.balSub}>Saldo total {show ? formatMoney(acc.balance, acc.currency) : '•••••'}{held ? ` · Retenido ${formatMoney(held)}` : ''}</Text>
+            {overdraft && (
+              <Text style={styles.overdraft}>En sobregiro · Límite {formatMoney(acc.overdraft_limit || 500)} · Interés 18 % anual</Text>
+            )}
           </View>
           <Touch onPress={() => setShow((v) => !v)} style={styles.eye} accessibilityLabel={show ? 'Ocultar saldo' : 'Mostrar saldo'}>
             <Icon name={show ? 'eye' : 'eyeOff'} size={18} color="#fff" />
@@ -94,6 +98,10 @@ const styles = StyleSheet.create({
   },
   balLabel: { color: '#bbf7d0', fontSize: 12 },
   balance: { color: '#fff', fontSize: 28, fontWeight: '800', marginTop: 2 },
+  overdraft: {
+    color: '#7f1d1d', backgroundColor: '#fecaca', alignSelf: 'flex-start', fontSize: 12, fontWeight: '800',
+    paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, marginTop: 6, overflow: 'hidden',
+  },
   balSub: { color: colors.onPrimarySoft, fontSize: 12, marginTop: 4 },
   eye: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center' },
   actions: { flexDirection: 'row', gap: 10 },

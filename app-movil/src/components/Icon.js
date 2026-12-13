@@ -27,7 +27,7 @@ const EMOJI = {
   star: '⭐', copy: '📋', share: '📤', download: '📄', qr: '🔳', contacts: '👥',
   info: 'ℹ️', flag: '🚩', bolt: '⚡', water: '💧', wifi: '🌐', mobile: '📱',
   tv: '📺', cart: '🛒', fuel: '⛽', health: '💊', salary: '💼', globe: '🌎',
-  calendar: '📅', location: '📍', chat: '💬', clock: '⏱️', sparkle: '✨',
+  calendar: '📅', car: '🚗', house: '🏠', loan: '💰', location: '📍', chat: '💬', clock: '⏱️', sparkle: '✨',
 };
 
 // Por defecto los iconos son decorativos (van junto a un texto visible) y se

@@ -8,20 +8,26 @@
  * Instalación (una sola vez):
  *  1. Abre https://script.google.com con tu cuenta de Gmail → "Nuevo proyecto".
  *  2. Borra lo que aparece y pega TODO este archivo.
- *  3. Cambia CLAVE (abajo) por una palabra secreta inventada por ti.
+ *  3. Configuración del proyecto (engranaje) → Propiedades del script →
+ *     agrega la propiedad CLAVE con una palabra secreta inventada por ti.
  *  4. Elige la función "probar" arriba y toca "Ejecutar": Google pide permiso
  *     para enviar correos en tu nombre → acepta. Te llegará un correo de prueba.
  *  5. "Implementar" → "Nueva implementación" → tipo "Aplicación web":
  *       Ejecutar como: Yo      Quién tiene acceso: Cualquier usuario
  *     Copia la URL que termina en /exec.
- *  6. En Render pon GMAIL_SCRIPT_URL = esa URL y GMAIL_SCRIPT_SECRET = tu CLAVE.
+ *  6. En Render pon GMAIL_SCRIPT_URL = esa URL y GMAIL_SCRIPT_SECRET = la misma CLAVE.
  */
-const CLAVE = 'ESCRIBE_AQUI_TU_CLAVE';
+// La clave se guarda en Propiedades del script (no en el código): se puede
+// cambiar sin volver a publicar.
+function clave() {
+  return PropertiesService.getScriptProperties().getProperty('CLAVE') || '';
+}
 
 function doPost(e) {
   try {
     const d = JSON.parse(e.postData.contents);
-    if (CLAVE === 'ESCRIBE_AQUI_TU_CLAVE' || d.secret !== CLAVE) {
+    const CLAVE = clave();
+    if (CLAVE.length < 6 || d.secret !== CLAVE) {
       return responder({ ok: false, error: 'clave incorrecta' });
     }
     const to = String(d.to || '').trim();

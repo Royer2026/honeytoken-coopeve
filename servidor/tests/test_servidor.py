@@ -106,6 +106,30 @@ def _():
     assert s == 200, f"contraseña segura dio {s}"
 
 
+@prueba("RF-02", "Cuenta registrada guarda su perfil aleatorio (mismos saldos y deudas al volver)")
+def _():
+    datos = {"full_name": "Ana Prueba", "username": "anaperfil", "email": "ana@example.com", "password": "Segura#2026"}
+    s, b, _h = call("POST", "/register", datos, ip=nueva_ip())
+    assert s == 200, f"registro dio {s}"
+    p1 = json.loads(b)["profile"]
+    s, b, _h = call("POST", "/login", {"username": "anaperfil", "password": "Segura#2026"}, ip=nueva_ip())
+    p2 = json.loads(b)["profile"]
+    assert [a["balance"] for a in p1["accounts"]] == [a["balance"] for a in p2["accounts"]], "cambiaron los saldos"
+    assert [d["balance"] for d in p1["debts"]] == [d["balance"] for d in p2["debts"]], "cambiaron las deudas"
+    assert p1["debts"] and all(d["balance"] < 0 for d in p1["debts"]), "las deudas deben ser negativas"
+    assert p1["accounts"][0]["balance"] > 0, "la cuenta de ahorros debe ser positiva"
+    assert p1["movements"] and all("date" in m for m in p1["movements"]), "movimientos sin fecha"
+
+
+@prueba("RF-02", "Dos cuentas nuevas reciben saldos distintos")
+def _():
+    saldos = []
+    for u in ("azar01", "azar02"):
+        datos = {"full_name": "Azar", "username": u, "email": "a@example.com", "password": "Segura#2026"}
+        saldos.append(json.loads(call("POST", "/register", datos, ip=nueva_ip())[1])["profile"]["accounts"][0]["balance"])
+    assert saldos[0] != saldos[1], "los saldos no son aleatorios"
+
+
 @prueba("RF-02", "Saldos y movimientos simulados en el perfil")
 def _():
     s, b, _h = call("POST", "/login", {"username": "jcarlos", "password": "Coopeve2026"}, ip=nueva_ip())

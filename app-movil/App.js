@@ -23,6 +23,7 @@ import PagoMovilScreen from './src/screens/PagoMovilScreen';
 import PayScreen from './src/screens/PayScreen';
 import PromoScreen from './src/screens/PromoScreen';
 import LimitsScreen from './src/screens/LimitsScreen';
+import DebtScreen from './src/screens/DebtScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import HelpScreen from './src/screens/HelpScreen';
 import { currentTrapPath } from './src/webTrap';
@@ -162,6 +163,7 @@ export default function App() {
       case 'honeydemo': return <HoneyDemoScreen {...common} />;
       case 'movement': return <MovementDetailScreen {...common} movement={p.movement} />;
       case 'account': return <AccountScreen {...common} accountId={p.accountId} />;
+      case 'debt': return <DebtScreen {...common} debtId={p.debtId} />;
       case 'pagomovil': return <PagoMovilScreen {...common} />;
       case 'pay': return <PayScreen {...common} />;
       case 'promo': return <PromoScreen {...common} kind={p.kind} />;

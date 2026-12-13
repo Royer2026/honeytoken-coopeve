@@ -19,12 +19,20 @@ const QUICK = [
 ];
 
 const ACC_ICON = { acc_ahorro: 'piggy', acc_corriente: 'bank', acc_dolares: 'cash' };
+const DEBT_ICON = { debt_tc: 'card', debt_personal: 'loan', debt_auto: 'car', debt_hipoteca: 'house' };
 // Color de acento por tipo de cuenta (fondo del icono / franja lateral).
 const ACC_TINT = {
   acc_ahorro: { bg: '#dcfce7', bar: '#16a34a' },
   acc_corriente: { bg: '#e0f2fe', bar: '#0284c7' },
   acc_dolares: { bg: '#fef3c7', bar: '#d97706' },
 };
+
+const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+function shortDate(iso) {
+  if (!iso) return '';
+  const [, m, d] = iso.split('-');
+  return `${Number(d)} ${MESES[Number(m) - 1]}`;
+}
 
 export default function HomeScreen({ profile, navigate }) {
   const [showBalance, setShowBalance] = useState(true);
@@ -37,6 +45,8 @@ export default function HomeScreen({ profile, navigate }) {
     setTimeout(() => setRefreshing(false), 1200);
   };
   const main = profile.accounts[0];
+  const debts = profile.debts || [];
+  const totalDebt = debts.reduce((s, d) => s + d.balance, 0);
   const recent = enrichAll(profile).slice(0, 4);
 
   // Resumen del mes a partir de los movimientos.
@@ -203,11 +213,43 @@ export default function HomeScreen({ profile, navigate }) {
             <Text style={styles.accType}>{acc.type}</Text>
             <Text style={styles.accNumber}>{acc.number}</Text>
           </View>
-          <Text style={styles.accBalance}>{showBalance ? formatMoney(acc.balance, acc.currency) : hidden}</Text>
+          <Text style={[styles.accBalance, acc.balance < 0 && styles.neg]}>{showBalance ? formatMoney(acc.balance, acc.currency) : hidden}</Text>
           <Icon name="chevronRight" size={20} color="#94a3b8" style={{ marginLeft: 6 }} />
         </Touch>
         </FadeIn>
       ))}
+
+      {/* Préstamos y tarjetas: saldos adeudados (en negativo) */}
+      {debts.length > 0 && (
+        <>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Préstamos y tarjetas</Text>
+            <Text style={[styles.debtTotal, styles.neg]}>{showBalance ? formatMoney(totalDebt) : hidden}</Text>
+          </View>
+          {debts.map((d, i) => (
+            <FadeIn key={d.id} delay={420 + i * 70}>
+            <Touch style={[styles.accCard, shadowSoft]} onPress={() => navigate('debt', { debtId: d.id })}
+              pressedStyle={{ opacity: 0.85, transform: [{ scale: 0.98 }] }} hitSlop={0}
+              accessibilityLabel={`${d.type}. Saldo adeudado ${formatMoney(d.balance)}. Ver detalle`}>
+              <View style={[styles.accBar, { backgroundColor: '#dc2626' }]} />
+              <View style={[styles.accIconBox, { backgroundColor: '#fee2e2' }]}>
+                <Icon name={DEBT_ICON[d.id] || 'loan'} size={18} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.accType}>{d.type}</Text>
+                <Text style={styles.accNumber}>
+                  {d.kind === 'credit'
+                    ? `Disponible ${showBalance ? formatMoney(d.available) : '•••'}`
+                    : `Cuota ${showBalance ? formatMoney(d.monthly_payment) : '•••'} · vence ${shortDate(d.next_due)}`}
+                </Text>
+              </View>
+              <Text style={[styles.accBalance, styles.neg]}>{showBalance ? formatMoney(d.balance, d.currency) : hidden}</Text>
+              <Icon name="chevronRight" size={20} color="#94a3b8" style={{ marginLeft: 6 }} />
+            </Touch>
+            </FadeIn>
+          ))}
+        </>
+      )}
 
       {/* Movimientos recientes */}
       <View style={styles.sectionHeader}>
@@ -320,6 +362,8 @@ const styles = StyleSheet.create({
   accType: { fontSize: 14, fontWeight: '600', color: colors.text },
   accNumber: { fontSize: 12, color: colors.muted, marginTop: 2 },
   accBalance: { fontSize: 15, fontWeight: 'bold', color: colors.text },
+  neg: { color: '#dc2626' },
+  debtTotal: { fontSize: 15, fontWeight: '800', marginTop: 24, marginBottom: 10 },
   movBox: { backgroundColor: '#fff', marginHorizontal: 16, borderRadius: 14, overflow: 'hidden' },
   bannerCta: { color: '#fde68a', fontSize: 11, fontWeight: '800', marginTop: 2 },
   movRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14 },
