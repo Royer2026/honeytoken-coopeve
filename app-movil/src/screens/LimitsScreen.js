@@ -68,16 +68,36 @@ export default function LimitsScreen({ profile, cardId, goBack, navigate }) {
   const [atm, setAtm] = useState(atmMax);
   const [online, setOnline] = useState(true);
   const [intl, setIntl] = useState(false);
+  const [intlUntil, setIntlUntil] = useState(null);
   const [contactless, setContactless] = useState(true);
 
-  const toggle = (label, value, setter, desc) => (
-    <View style={[styles.toggleRow]}>
-      <View style={{ flex: 1, paddingRight: 10 }}>
-        <Text style={styles.itemTitle}>{label}</Text>
-        <Text style={styles.itemDesc}>{desc}</Text>
+  // Al activar "Uso en el extranjero" se habilita la tarjeta por 30 días para
+  // viajar y se avisa hasta qué fecha queda habilitada.
+  const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  const setIntlTravel = (on) => {
+    setIntl(on);
+    if (on) {
+      const d = new Date(Date.now() + 30 * 24 * 3600 * 1000);
+      const txt = `${d.getDate()} de ${MESES[d.getMonth()]} de ${d.getFullYear()}`;
+      setIntlUntil(txt);
+      toast(`Tarjeta habilitada para viajar hasta el ${txt}.`, 'check');
+    } else {
+      setIntlUntil(null);
+      toast('Uso en el extranjero desactivado.', 'snow');
+    }
+  };
+
+  const toggle = (label, value, setter, desc, extra) => (
+    <View>
+      <View style={[styles.toggleRow]}>
+        <View style={{ flex: 1, paddingRight: 10 }}>
+          <Text style={styles.itemTitle}>{label}</Text>
+          <Text style={styles.itemDesc}>{desc}</Text>
+        </View>
+        <Switch value={value} onValueChange={setter} accessibilityLabel={label}
+          trackColor={{ false: '#cbd5e1', true: '#86efac' }} thumbColor={value ? colors.primary : '#f8fafc'} />
       </View>
-      <Switch value={value} onValueChange={setter} accessibilityLabel={label}
-        trackColor={{ false: '#cbd5e1', true: '#86efac' }} thumbColor={value ? colors.primary : '#f8fafc'} />
+      {extra}
     </View>
   );
 
@@ -122,7 +142,13 @@ export default function LimitsScreen({ profile, cardId, goBack, navigate }) {
         <FadeIn delay={160} style={[styles.box, shadow, { marginTop: 14 }]}>
           {toggle('Compras por internet', online, setOnline, 'Tiendas en línea y suscripciones.')}
           <View style={styles.sep} />
-          {toggle('Uso en el extranjero', intl, setIntl, 'Actívelo antes de viajar para evitar bloqueos.')}
+          {toggle('Uso en el extranjero', intl, setIntlTravel, 'Actívelo antes de viajar para evitar bloqueos.',
+            intlUntil ? (
+              <View style={styles.travelNote}>
+                <Icon name="shield" size={14} color={colors.primary} style={{ marginRight: 6 }} />
+                <Text style={styles.travelTxt}>Habilitada para viajar hasta el {intlUntil}.</Text>
+              </View>
+            ) : null)}
           <View style={styles.sep} />
           {toggle('Pago sin contacto', contactless, setContactless, 'Acercar la tarjeta al datáfono.')}
         </FadeIn>
@@ -161,6 +187,8 @@ const styles = StyleSheet.create({
   mm: { fontSize: 11, color: colors.muted },
   sep: { height: 1, backgroundColor: colors.border, marginVertical: 14 },
   toggleRow: { flexDirection: 'row', alignItems: 'center' },
+  travelNote: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.softTint, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, marginTop: 10 },
+  travelTxt: { flex: 1, fontSize: 12.5, fontWeight: '600', color: colors.primary },
   btn: { backgroundColor: colors.primary, minHeight: touchMin + 8, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginTop: 18 },
   btnTxt: { color: '#fff', fontSize: 16, fontWeight: '800' },
 });
