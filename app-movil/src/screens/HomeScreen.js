@@ -74,6 +74,8 @@ function shortDate(iso) {
 
 export default function HomeScreen({ profile, navigate }) {
   const [showBalance, setShowBalance] = useState(true);
+  const [accIndex, setAccIndex] = useState(0); // cuenta visible en el carrusel
+  const [cardW, setCardW] = useState(0);        // ancho de cada tarjeta (para el paginado)
   const [bellSeen, setBellSeen] = useState(() => wasBellSeen(profile));
   // Respuestas de un asesor en el chat de soporte que aún no se leyeron.
   const [chatUnread, setChatUnread] = useState([]);
@@ -97,7 +99,6 @@ export default function HomeScreen({ profile, navigate }) {
     setRefreshing(true);
     setTimeout(() => setRefreshing(false), 1200);
   };
-  const main = profile.accounts[0];
   const debts = profile.debts || [];
   const totalDebt = debts.reduce((s, d) => s + d.balance, 0);
   const recent = enrichAll(profile).slice(0, 4);
@@ -170,27 +171,54 @@ export default function HomeScreen({ profile, navigate }) {
           </Touch>
         </View>
 
-        <FadeIn delay={40} style={[styles.mainCard, styles.mainShadow]}>
-          <Blobs variant="card" />
-          <View style={styles.mainTop}>
-            <View style={styles.mainChip}><Text style={styles.mainChipTxt}>{main.type}</Text></View>
-            <Touch
-              style={styles.eyeBtn}
-              onPress={() => setShowBalance((v) => !v)}
-              accessibilityLabel={showBalance ? 'Ocultar saldos' : 'Mostrar saldos'}
-            >
-              <Icon name={showBalance ? 'eye' : 'eyeOff'} size={18} color="#fff" />
-            </Touch>
-          </View>
-          <Text style={styles.mainCurrency}>Saldo disponible</Text>
-          {showBalance
-            ? <CountUp style={styles.mainBalance} value={main.balance} format={(n) => formatMoney(n, main.currency)} />
-            : <Text style={styles.mainBalance}>{hidden}</Text>}
-          <View style={styles.mainBottom}>
-            <Text style={styles.mainNumber}>{main.number}</Text>
-            <Text style={styles.mainBrand}>COOPEVE</Text>
-          </View>
-        </FadeIn>
+        {/* Carrusel de cuentas: se deslizan una por una */}
+        <View onLayout={(e) => setCardW(e.nativeEvent.layout.width)}>
+          <ScrollView
+            horizontal
+            pagingEnabled
+            showsHorizontalScrollIndicator={false}
+            scrollEventThrottle={16}
+            onScroll={(e) => {
+              if (cardW <= 0) return;
+              const idx = Math.round(e.nativeEvent.contentOffset.x / cardW);
+              setAccIndex((prev) => (idx !== prev ? idx : prev));
+            }}
+            accessibilityLabel="Tus cuentas, desliza para ver cada una"
+          >
+            {profile.accounts.map((acc, i) => (
+              <FadeIn key={acc.id} delay={40} style={[styles.mainCard, styles.mainShadow, { width: cardW || '100%' }]}>
+                <Blobs variant="card" />
+                <View style={styles.mainTop}>
+                  <View style={styles.mainChip}><Text style={styles.mainChipTxt}>{acc.type}</Text></View>
+                  <Touch
+                    style={styles.eyeBtn}
+                    onPress={() => setShowBalance((v) => !v)}
+                    accessibilityLabel={showBalance ? 'Ocultar saldos' : 'Mostrar saldos'}
+                  >
+                    <Icon name={showBalance ? 'eye' : 'eyeOff'} size={18} color="#fff" />
+                  </Touch>
+                </View>
+                <Text style={styles.mainCurrency}>Saldo disponible</Text>
+                {showBalance
+                  ? (i === accIndex
+                      ? <CountUp style={styles.mainBalance} value={acc.balance} format={(n) => formatMoney(n, acc.currency)} />
+                      : <Text style={styles.mainBalance}>{formatMoney(acc.balance, acc.currency)}</Text>)
+                  : <Text style={styles.mainBalance}>{hidden}</Text>}
+                <View style={styles.mainBottom}>
+                  <Text style={styles.mainNumber}>{acc.number}</Text>
+                  <Text style={styles.mainBrand}>COOPEVE</Text>
+                </View>
+              </FadeIn>
+            ))}
+          </ScrollView>
+          {profile.accounts.length > 1 && (
+            <View style={styles.dots} accessibilityLabel={`Cuenta ${accIndex + 1} de ${profile.accounts.length}`}>
+              {profile.accounts.map((acc, i) => (
+                <View key={acc.id} style={[styles.dot, i === accIndex && styles.dotOn]} />
+              ))}
+            </View>
+          )}
+        </View>
       </View>
 
       {/* Accesos rapidos */}
@@ -395,6 +423,9 @@ const styles = StyleSheet.create({
   mainNumber: { color: '#d1fae5', fontSize: 13, letterSpacing: 1.5 },
   mainBalance: { color: '#fff', fontSize: 34, fontWeight: '800', marginTop: 2, letterSpacing: -0.5 },
   mainCurrency: { color: '#bbf7d0', fontSize: 13, marginTop: 16 },
+  dots: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 6, marginTop: 12 },
+  dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.35)' },
+  dotOn: { width: 18, backgroundColor: '#fff' },
   quickRow: {
     flexDirection: 'row', justifyContent: 'space-around',
     marginTop: -40, marginHorizontal: 16, backgroundColor: '#fff',
