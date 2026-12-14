@@ -590,10 +590,18 @@ def _():
     assert s == 403 and "soporte" in b.lower(), f"deberia pedir contactar a soporte: {s} {b}"
     # Aparece en el panel
     assert "Cuentas suspendidas por seguridad" in call("GET", "/panel", headers=PANEL)[1]
-    # Reactivar desde el panel
-    assert call("POST", "/panel/accounts/bloqueo1/unblock")[0] == 401, "sin sesion no se reactiva"
-    s, _b, _h = call("POST", "/panel/accounts/bloqueo1/unblock", headers=PANEL)
-    assert s == 200 and not main.is_blocked("bloqueo1"), "no se reactivo"
+    # Reactivar desde el panel: pide un codigo enviado al correo del administrador
+    main.ALERT_EMAIL_TO, _ae = "admin@example.com", main.ALERT_EMAIL_TO
+    try:
+        assert call("POST", "/panel/accounts/bloqueo1/unblock", {"code": "000000"})[0] == 401, "sin sesion no se reactiva"
+        s, b, _h = call("POST", "/panel/accounts/bloqueo1/code", None, headers=PANEL)
+        code = json.loads(b)["demo_code"]
+        malo = "000000" if code != "000000" else "111111"
+        assert call("POST", "/panel/accounts/bloqueo1/unblock", {"code": malo}, headers=PANEL)[0] == 400, "acepto un codigo incorrecto"
+        s, _b, _h = call("POST", "/panel/accounts/bloqueo1/unblock", {"code": code}, headers=PANEL)
+        assert s == 200 and not main.is_blocked("bloqueo1"), "no se reactivo con el codigo correcto"
+    finally:
+        main.ALERT_EMAIL_TO = _ae
     # Reactivada: entra, pero debe crear una contraseña nueva
     s, b, _h = call("POST", "/login", {"username": "bloqueo1", "password": "Segura#2026"})
     assert s == 200, f"tras reactivar deberia entrar y dio {s}"

@@ -1883,6 +1883,7 @@ class OtpSend(BaseModel):
 
 OTP_PURPOSES = {
     "panel": "apagar una trampa en la consola de detecci&oacute;n",
+    "panel_unlock": "reactivar una cuenta de cliente en la consola",
     "transfer": "autorizar la transferencia",
     "card": "reactivar su tarjeta",
     "recover": "restablecer su contrase&ntilde;a",
@@ -2842,8 +2843,28 @@ def _live_stats():
     }
 
 
+@app.post("/panel/accounts/{username}/code", include_in_schema=False)
+async def panel_account_code(username: str, request: Request, _: None = Depends(_panel_auth)):
+    if not is_blocked(username):
+        raise HTTPException(status_code=404, detail="Esa cuenta no está suspendida.")
+    if not ALERT_EMAIL_TO:
+        raise HTTPException(status_code=400, detail="Falta ALERT_EMAIL_TO: no hay correo del administrador al cual enviar el código.")
+    return _issue_code(ALERT_EMAIL_TO, client_ip(request), "panel_unlock")
+
+
+class UnblockBody(BaseModel):
+    code: str = Field(max_length=10)
+
+
 @app.post("/panel/accounts/{username}/unblock", include_in_schema=False)
-async def panel_unblock(username: str, _: None = Depends(_panel_auth)):
+async def panel_unblock(username: str, body: UnblockBody, _: None = Depends(_panel_auth)):
+    if not is_blocked(username):
+        raise HTTPException(status_code=404, detail="Esa cuenta no está suspendida.")
+    res = await otp_verify(OtpVerify(email=ALERT_EMAIL_TO, code=body.code))
+    if not res["valid"]:
+        msg = {"expired": "El código venció. Solicite otro.",
+               "blocked": "Demasiados intentos. Solicite otro código."}.get(res["reason"], "Código incorrecto.")
+        raise HTTPException(status_code=400, detail=msg)
     ok = unblock_account(username)
     if not ok:
         raise HTTPException(status_code=404, detail="Esa cuenta no está suspendida.")
@@ -2970,7 +2991,8 @@ async def panel(_: None = Depends(_panel_auth)):
             f"<tr><td><b>{html.escape(b.username)}</b></td><td>{html.escape(b.email or '—')}</td>"
             f"<td>{html.escape(b.reason or '—')}<br><span class='mono muted'>{html.escape(b.token or '')}</span></td>"
             f"<td style='white-space:nowrap'>{(b.at - datetime.timedelta(hours=5)).strftime('%d/%m/%Y %H:%M') if b.at else '—'}</td>"
-            f"<td><button type='button' class='btn' onclick=\"reactivar('{html.escape(b.username)}')\">{_svg('refresh')}Reactivar</button></td></tr>"
+            f"<td><button type='button' class='btn' onclick=\"reactivar('{html.escape(b.username)}')\">{_svg('refresh')}Reactivar</button>"
+            f"<div class='otp' id='otp-acc-{html.escape(b.username)}' hidden></div></td></tr>"
             for b in bloqueadas)
         bloq_html = (f"<div class='card tw'><table><tr><th>Usuario</th><th>Correo</th><th>Motivo</th>"
                      f"<th>Suspendida</th><th>Acción</th></tr>{filas_bloq}</table></div>")
@@ -3163,9 +3185,23 @@ button.map{{display:inline-flex;align-items:center;gap:4px;background:none;borde
       .then(function(r){{ return r.json().then(function(j){{ if (!r.ok) throw new Error(j.detail || ('Error ' + r.status)); return j; }}); }});
   }}
   window.reactivar = function(u){{
-    if (!confirm('¿Reactivar la cuenta "' + u + '"? El cliente podrá iniciar sesión de nuevo.')) return;
-    post('/panel/accounts/' + encodeURIComponent(u) + '/unblock').then(function(){{ panelNav(); location.reload(); }})
-      .catch(function(e){{ alert(e.message); }});
+    var box = document.getElementById('otp-acc-' + u);
+    if (!box) return;
+    box.hidden = false; box.innerHTML = 'Enviando código al correo del administrador…';
+    post('/panel/accounts/' + encodeURIComponent(u) + '/code').then(function(r){{
+      box.innerHTML = (r.sent ? 'Escriba el código enviado a <b>' + esc(r.masked) + '</b> para reactivar la cuenta.'
+          : 'No se pudo enviar el correo. Código de demostración: <b>' + esc(r.demo_code || '') + '</b>')
+        + '<input inputmode="numeric" maxlength="6" placeholder="••••••" aria-label="Código de 6 dígitos">'
+        + '<div class="row"><button type="button" class="g">Cancelar</button><button type="button">Reactivar</button></div><div class="msg"></div>';
+      var inp = box.querySelector('input'), bts = box.querySelectorAll('button'), msg = box.querySelector('.msg');
+      inp.focus();
+      bts[0].onclick = function(){{ box.hidden = true; box.innerHTML = ''; }};
+      bts[1].onclick = function(){{
+        post('/panel/accounts/' + encodeURIComponent(u) + '/unblock', {{code: inp.value.trim()}})
+          .then(function(){{ panelNav(); location.reload(); }})
+          .catch(function(e){{ msg.textContent = e.message; }});
+      }};
+    }}).catch(function(e){{ box.innerHTML = '<div class="msg">' + esc(e.message) + '</div>'; }});
   }};
   window.toggleTrap = function(k){{
     var card = document.getElementById('trap-' + k), sw = card.querySelector('.sw'), box = card.querySelector('.otp');
