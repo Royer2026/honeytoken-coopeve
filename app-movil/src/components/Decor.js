@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Platform, StyleSheet, Text, View } from 'react-native';
+import { useReducedMotion } from './Motion';
 const NATIVE = Platform.OS !== 'web';
 
 // ---------- Formas decorativas ----------
