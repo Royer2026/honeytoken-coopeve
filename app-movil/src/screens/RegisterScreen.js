@@ -9,6 +9,7 @@ import Icon from '../components/Icon';
 import Logo from '../components/Logo';
 import { register } from '../api';
 import { notify } from '../notify';
+import { QuestionEditor, emptyQA, qaProblem } from '../components/SecurityQuestions';
 
 // Reglas de contrasena (las mismas valida el servidor).
 const RULES = [
@@ -20,6 +21,8 @@ const RULES = [
 export default function RegisterScreen({ onRegistered, onGoLogin }) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [qa, setQa] = useState(emptyQA());
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -39,6 +42,16 @@ export default function RegisterScreen({ onRegistered, onGoLogin }) {
       notify('Correo inválido', 'Escribe un correo válido, por ejemplo nombre@gmail.com.');
       return;
     }
+    const cleanPhone = phone.replace(/\D/g, '');
+    if (!/^6\d{7}$/.test(cleanPhone)) {
+      notify('Celular inválido', 'Escribe tu celular de 8 dígitos que empiece con 6, por ejemplo 6234-5678.');
+      return;
+    }
+    const qaErr = qaProblem(qa);
+    if (qaErr) {
+      notify('Preguntas de seguridad', qaErr);
+      return;
+    }
     if (!strong) {
       const faltan = RULES.filter((r, i) => !passed[i]).map((r) => '• ' + r.label).join('\n');
       notify('Contraseña insegura', `Tu contraseña debe tener:\n${faltan}`);
@@ -50,7 +63,7 @@ export default function RegisterScreen({ onRegistered, onGoLogin }) {
     }
     setLoading(true);
     try {
-      const profile = await register(fullName, email, username, password);
+      const profile = await register(fullName, email, username, password, cleanPhone, qa);
       onRegistered(profile);
     } catch (e) {
       notify('No se pudo registrar', e.message);
@@ -81,6 +94,16 @@ export default function RegisterScreen({ onRegistered, onGoLogin }) {
             onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address"
             placeholderTextColor={colors.placeholder} />
           <Text style={styles.hint}>Aquí recibirás tus códigos de seguridad para autorizar transferencias.</Text>
+
+          <Text style={styles.label}>Celular</Text>
+          <TextInput style={styles.input} placeholder="6234-5678" value={phone}
+            onChangeText={(t) => {
+              const d = t.replace(/\D/g, '').slice(0, 8);
+              setPhone(d.length > 4 ? `${d.slice(0, 4)}-${d.slice(4)}` : d);
+            }}
+            keyboardType="phone-pad" inputMode="tel" placeholderTextColor={colors.placeholder}
+            accessibilityLabel="Celular" />
+          <Text style={styles.hint}>Con este número te pueden enviar dinero por Pago Móvil.</Text>
 
           <Text style={styles.label}>Usuario</Text>
           <TextInput style={styles.input} placeholder="Ej: maria.r" value={username}
@@ -118,6 +141,9 @@ export default function RegisterScreen({ onRegistered, onGoLogin }) {
           {confirm.length > 0 && !matches && (
             <Text style={styles.errorTxt}>Las contraseñas no coinciden.</Text>
           )}
+
+          <Text style={[styles.label, { marginTop: 20, fontWeight: '700', color: colors.text }]}>Preguntas de seguridad</Text>
+          <QuestionEditor value={qa} onChange={setQa} />
 
           <Touch style={[styles.button, loading && { opacity: 0.7 }]}
             pressedStyle={{ backgroundColor: colors.primaryDark }}

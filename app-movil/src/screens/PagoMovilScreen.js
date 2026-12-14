@@ -1,12 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, shadow, shadowSoft, touchMin } from '../theme';
 import Touch from '../components/Touch';
 import Icon from '../components/Icon';
 import ScreenHeader from '../components/ScreenHeader';
 import { FadeIn, PopIn } from '../components/Motion';
-import { formatMoney, receiptStamp, refNumber } from '../utils';
-import { notify, toast } from '../notify';
+import { centsInput, formatMoney, receiptStamp, refNumber } from '../utils';
+import { PAGO_MOVIL_DAILY, PAGO_MOVIL_MAX_TX, pagoMovilUsedToday } from '../bankData';
+import { notify } from '../notify';
+import QRCode from '../components/QRCode';
+import { shareLink, shareReceipt } from '../share';
+import { clientPhone, cobroUrl, maskPhone } from '../cobro';
+import { pickContact } from '../contacts';
 
 // Pago Móvil Coopeve: enviar dinero a un número de celular o cobrar con QR.
 const CONTACTS = [
@@ -17,52 +22,43 @@ const CONTACTS = [
   { name: 'Sofía Herrera', phone: '6302-4471', color: '#a78bfa' },
 ];
 const QUICK_AMOUNTS = [5, 10, 20, 50];
-const DAILY_LIMIT = 500;
 
 const initials = (n) => n.split(' ').map((p) => p[0]).slice(0, 2).join('');
 
-// Código QR decorativo (dibujado con cuadritos, fijo para cada cliente).
-function FakeQR({ seedText, size = 200 }) {
-  const N = 25;
-  const cells = useMemo(() => {
-    let x = [...seedText].reduce((a, c) => a + c.charCodeAt(0), 7);
-    const rnd = () => { x = (x * 9301 + 49297) % 233280; return x / 233280; };
-    const finder = (r, c) => {
-      const inBox = (r0, c0) => r >= r0 && r < r0 + 7 && c >= c0 && c < c0 + 7;
-      const box = [[0, 0], [0, N - 7], [N - 7, 0]].find(([r0, c0]) => inBox(r0, c0));
-      if (!box) return null;
-      const rr = r - box[0]; const cc = c - box[1];
-      return rr === 0 || rr === 6 || cc === 0 || cc === 6 || (rr >= 2 && rr <= 4 && cc >= 2 && cc <= 4);
-    };
-    return Array.from({ length: N * N }, (_, i) => {
-      const r = Math.floor(i / N); const c = i % N;
-      const f = finder(r, c);
-      return f === null ? rnd() > 0.52 : f;
-    });
-  }, [seedText]);
-  const cell = size / N;
-  return (
-    <View style={{ width: size, height: size, flexDirection: 'row', flexWrap: 'wrap' }} accessibilityLabel="Código QR de cobro">
-      {cells.map((on, i) => (
-        <View key={i} style={{ width: cell, height: cell, backgroundColor: on ? '#0f172a' : '#fff' }} />
-      ))}
-    </View>
-  );
-}
-
-export default function PagoMovilScreen({ profile, goBack, navigate, onTx }) {
+export default function PagoMovilScreen({ profile, goBack, navigate, onTx, prefill }) {
+  // prefill: cobro que llegó por enlace o QR -> destinatario y monto ya puestos.
   const [mode, setMode] = useState('send'); // send | receive
   const [step, setStep] = useState('form'); // form | confirm | sending | done
-  const [phone, setPhone] = useState('');
-  const [contact, setContact] = useState(null);
-  const [amount, setAmount] = useState('');
-  const [note, setNote] = useState('');
+  const [phone, setPhone] = useState(prefill ? prefill.phone : '');
+  const [contact, setContact] = useState(
+    prefill && prefill.name ? { name: prefill.name, phone: prefill.phone, color: '#0ea5e9' } : null,
+  );
+  const [amount, setAmount] = useState(prefill ? prefill.amount || '' : '');
+  const [note, setNote] = useState(prefill ? 'Cobro por enlace' : '');
   const [receipt, setReceipt] = useState(null);
+  const [reqAmount, setReqAmount] = useState(''); // monto a cobrar (opcional)
+  const myPhone = clientPhone(profile);
+  const reqNum = parseFloat(reqAmount.replace(',', '.')) || 0;
+  const link = cobroUrl(profile, reqNum);
 
   const from = profile.accounts[0];
+  const usedToday = pagoMovilUsedToday(profile);
+  const leftToday = Math.max(0, PAGO_MOVIL_DAILY - usedToday);
   const amountNum = parseFloat(amount.replace(',', '.')) || 0;
   const cleanPhone = phone.replace(/\D/g, '');
   const prettyPhone = cleanPhone.length > 4 ? `${cleanPhone.slice(0, 4)}-${cleanPhone.slice(4, 8)}` : cleanPhone;
+
+  const fromAgenda = async () => {
+    try {
+      const r = await pickContact();
+      if (!r) return;
+      if (r.error) { notify('Contactos', r.error); return; }
+      setContact({ name: r.name, phone: r.phone, color: '#0ea5e9' });
+      setPhone(r.phone);
+    } catch (e) {
+      notify('Contactos', 'No se pudo abrir la agenda de contactos.');
+    }
+  };
 
   const pick = (c) => { setContact(c); setPhone(c.phone.replace('-', '')); };
   const onPhone = (t) => { setContact(null); setPhone(t.replace(/\D/g, '').slice(0, 8)); };
@@ -73,10 +69,42 @@ export default function PagoMovilScreen({ profile, goBack, navigate, onTx }) {
       return;
     }
     if (amountNum <= 0) { notify('Monto requerido', 'Indique cuánto desea enviar.'); return; }
-    if (amountNum > DAILY_LIMIT) { notify('Límite diario', `Por Pago Móvil puede enviar hasta ${formatMoney(DAILY_LIMIT)} al día.`); return; }
+    if (amountNum > PAGO_MOVIL_MAX_TX) {
+      notify('Límite por transacción', `El monto máximo por transacción de Pago Móvil es ${formatMoney(PAGO_MOVIL_MAX_TX)}.`);
+      return;
+    }
+    if (amountNum > leftToday + 0.005) {
+      notify('Límite diario alcanzado', leftToday > 0
+        ? `Hoy ya envió ${formatMoney(usedToday)} por Pago Móvil. El límite diario es ${formatMoney(PAGO_MOVIL_DAILY)}: le quedan ${formatMoney(leftToday)}.`
+        : `Ya usó su límite diario de ${formatMoney(PAGO_MOVIL_DAILY)} por Pago Móvil. Podrá enviar de nuevo mañana.`);
+      return;
+    }
     if (amountNum > from.balance) { notify('Fondos insuficientes', 'El monto supera el saldo disponible.'); return; }
     setStep('confirm');
   };
+
+  const shareMyLink = () => shareLink({
+    title: 'Cobro Coopeve',
+    text: reqNum > 0
+      ? `${profile.fullName} te cobra ${formatMoney(reqNum)} por Pago Móvil Coopeve. Paga aquí:`
+      : `Envíale dinero a ${profile.fullName} por Pago Móvil Coopeve:`,
+    url: link,
+  });
+
+  const shareProof = () => shareReceipt({
+    title: '¡Enviado!',
+    amount: formatMoney(amountNum),
+    subtitle: `a ${toName}`,
+    color: '#0369a1',
+    fileName: `comprobante-${receipt.ref}`,
+    rows: [
+      ['Celular', `+507 ${prettyPhone}`],
+      ['Desde', `${from.type} ••${from.number.slice(-4)}`],
+      ['Concepto', note || 'Pago Móvil'],
+      ['Referencia', receipt.ref],
+      ['Fecha', receipt.stamp],
+    ],
+  });
 
   const send = () => {
     setStep('sending');
@@ -113,7 +141,7 @@ export default function PagoMovilScreen({ profile, goBack, navigate, onTx }) {
             ))}
           </FadeIn>
           <FadeIn delay={420} style={{ alignSelf: 'stretch' }}>
-            <Touch style={styles.whiteBtn} onPress={() => toast('Comprobante compartido.', 'share')} hitSlop={0}>
+            <Touch style={styles.whiteBtn} onPress={shareProof} hitSlop={0}>
               <Text style={styles.whiteBtnTxt}>Compartir comprobante</Text>
             </Touch>
             <Touch style={styles.ghostBtn} onPress={reset} hitSlop={0}>
@@ -151,15 +179,27 @@ export default function PagoMovilScreen({ profile, goBack, navigate, onTx }) {
         <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40, alignItems: 'center' }}>
           <PopIn style={[styles.qrCard, shadow]}>
             <Text style={styles.qrTitle}>Escanea para pagarme</Text>
-            <View style={styles.qrFrame}><FakeQR seedText={profile.fullName} size={200} /></View>
+            <View style={styles.qrFrame}><QRCode value={link} size={210} /></View>
             <Text style={styles.qrName}>{profile.fullName}</Text>
-            <Text style={styles.qrPhone}>+507 6•••-••48 · {from.type}</Text>
+            <Text style={styles.qrPhone}>+507 {maskPhone(myPhone)} · {from.type}</Text>
+            {reqNum > 0 && <Text style={styles.qrAmount}>Cobro de {formatMoney(reqNum)}</Text>}
           </PopIn>
+          <FadeIn delay={80} style={{ alignSelf: 'stretch' }}>
+            <Text style={styles.label}>Monto a cobrar (opcional)</Text>
+            <View style={styles.reqBox}>
+              <Text style={styles.reqCur}>B/.</Text>
+              <TextInput style={styles.reqInput} value={reqAmount}
+                onChangeText={(t) => setReqAmount(centsInput(t).slice(0, 6))}
+                placeholder="0.00" placeholderTextColor="#cbd5e1" keyboardType="number-pad" inputMode="numeric"
+                accessibilityLabel="Monto a cobrar" />
+            </View>
+          </FadeIn>
           <FadeIn delay={120} style={{ alignSelf: 'stretch' }}>
-            <Touch style={styles.primaryBtn} onPress={() => toast('Enlace de cobro copiado.', 'copy')} hitSlop={0}>
+            <Touch style={styles.primaryBtn} onPress={shareMyLink} hitSlop={0}>
+              <Icon name="share" size={18} color="#fff" style={{ marginRight: 8 }} />
               <Text style={styles.primaryTxt}>Compartir enlace de cobro</Text>
             </Touch>
-            <Text style={styles.hint}>Quien escanee el código podrá enviarte dinero desde cualquier banco afiliado.</Text>
+            <Text style={styles.hint}>Quien escanee el código o abra el enlace entra a Coopeve y el pago le aparece listo, con su nombre y el monto.</Text>
           </FadeIn>
         </ScrollView>
       ) : step === 'confirm' || step === 'sending' ? (
@@ -182,6 +222,10 @@ export default function PagoMovilScreen({ profile, goBack, navigate, onTx }) {
         <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
           <Text style={styles.label}>Contactos frecuentes</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 14, paddingVertical: 4 }}>
+            <Touch onPress={fromAgenda} style={styles.contact} accessibilityLabel="Elegir de mis contactos" hitSlop={0}>
+              <View style={[styles.avatar, styles.agenda]}><Icon name="contacts" size={22} color="#0369a1" /></View>
+              <Text style={styles.contactName} numberOfLines={1}>Contactos</Text>
+            </Touch>
             {CONTACTS.map((c, i) => (
               <FadeIn key={c.phone} delay={i * 60}>
                 <Touch onPress={() => pick(c)} style={styles.contact} accessibilityLabel={`Enviar a ${c.name}`} hitSlop={0}>
@@ -207,13 +251,13 @@ export default function PagoMovilScreen({ profile, goBack, navigate, onTx }) {
           <View style={styles.amountBox}>
             <Text style={styles.currency}>B/.</Text>
             <TextInput style={styles.amountInput} value={amount}
-              onChangeText={(t) => setAmount(t.replace(/[^\d.,]/g, ''))}
-              placeholder="0.00" placeholderTextColor="#cbd5e1" keyboardType="decimal-pad" inputMode="decimal"
+              onChangeText={(t) => setAmount(centsInput(t))}
+              placeholder="0.00" placeholderTextColor="#cbd5e1" keyboardType="number-pad" inputMode="numeric"
               accessibilityLabel="Monto a enviar" />
           </View>
           <View style={styles.quickRow}>
             {QUICK_AMOUNTS.map((q) => (
-              <Touch key={q} onPress={() => setAmount(String(q))} style={[styles.quickChip, amountNum === q && styles.quickOn]} hitSlop={0}>
+              <Touch key={q} onPress={() => setAmount(q.toFixed(2))} style={[styles.quickChip, amountNum === q && styles.quickOn]} hitSlop={0}>
                 <Text style={[styles.quickTxt, amountNum === q && { color: '#fff' }]}>B/.{q}</Text>
               </Touch>
             ))}
@@ -223,7 +267,7 @@ export default function PagoMovilScreen({ profile, goBack, navigate, onTx }) {
           <TextInput style={styles.input} value={note} onChangeText={setNote} maxLength={40}
             placeholder="Ej: Almuerzo" placeholderTextColor={colors.placeholder} />
 
-          <Text style={styles.limit}>Disponible: {formatMoney(from.balance)} · Límite diario {formatMoney(DAILY_LIMIT)}</Text>
+          <Text style={styles.limit}>Disponible: {formatMoney(from.balance)} · Máx. por envío {formatMoney(PAGO_MOVIL_MAX_TX)}{'\n'}Hoy le quedan {formatMoney(leftToday)} de {formatMoney(PAGO_MOVIL_DAILY)} diarios</Text>
           <Touch style={[styles.primaryBtn, { backgroundColor: '#0369a1' }]} onPress={next} hitSlop={0}>
             <Text style={styles.primaryTxt}>Continuar</Text>
           </Touch>
@@ -244,6 +288,7 @@ const styles = StyleSheet.create({
   contact: { alignItems: 'center', width: 62 },
   avatar: { width: 54, height: 54, borderRadius: 27, alignItems: 'center', justifyContent: 'center' },
   avatarOn: { borderWidth: 3, borderColor: '#0369a1' },
+  agenda: { backgroundColor: '#e0f2fe', borderWidth: 1.5, borderColor: '#7dd3fc', borderStyle: 'dashed' },
   avatarTxt: { color: '#fff', fontWeight: '800', fontSize: 17 },
   contactName: { fontSize: 12, color: colors.text, marginTop: 5 },
   phoneBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: colors.border },
@@ -259,12 +304,16 @@ const styles = StyleSheet.create({
   quickTxt: { color: '#0369a1', fontWeight: '700', fontSize: 13 },
   input: { backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: colors.border, padding: 14, fontSize: 15, color: colors.text },
   limit: { fontSize: 12, color: colors.muted, marginTop: 14, textAlign: 'center' },
-  primaryBtn: { backgroundColor: colors.primary, minHeight: touchMin + 8, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginTop: 14 },
+  primaryBtn: { backgroundColor: colors.primary, minHeight: touchMin + 8, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginTop: 14, flexDirection: 'row' },
+  qrAmount: { fontSize: 15, fontWeight: '800', color: '#0369a1', marginTop: 6 },
+  reqBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14 },
+  reqCur: { fontSize: 18, fontWeight: '800', color: colors.muted, marginRight: 6 },
+  reqInput: { flex: 1, paddingVertical: 12, fontSize: 20, fontWeight: '700', color: colors.text },
   primaryTxt: { color: '#fff', fontSize: 16, fontWeight: '800' },
   hint: { fontSize: 12, color: colors.muted, textAlign: 'center', marginTop: 10, lineHeight: 18 },
   qrCard: { backgroundColor: '#fff', borderRadius: 24, padding: 22, alignItems: 'center', alignSelf: 'stretch' },
   qrTitle: { fontSize: 16, fontWeight: '800', color: colors.text, marginBottom: 14 },
-  qrFrame: { padding: 12, borderRadius: 16, borderWidth: 3, borderColor: '#0369a1' },
+  qrFrame: { padding: 6, borderRadius: 16, borderWidth: 3, borderColor: '#0369a1', backgroundColor: '#fff' },
   qrName: { fontSize: 16, fontWeight: '800', color: colors.text, marginTop: 14 },
   qrPhone: { fontSize: 13, color: colors.muted, marginTop: 2 },
   confirmCard: { backgroundColor: '#fff', borderRadius: 22, padding: 24, alignItems: 'center' },

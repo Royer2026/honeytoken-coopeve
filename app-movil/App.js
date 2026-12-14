@@ -9,6 +9,7 @@ import { notify } from './src/notify';
 
 import LoginScreen from './src/screens/LoginScreen';
 import RegisterScreen from './src/screens/RegisterScreen';
+import RecoverScreen from './src/screens/RecoverScreen';
 import StaffPortalScreen from './src/screens/StaffPortalScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import MovementsScreen from './src/screens/MovementsScreen';
@@ -29,7 +30,10 @@ import { applyTxLocal } from './src/bankData';
 import { postTx } from './src/api';
 import ProfileScreen from './src/screens/ProfileScreen';
 import HelpScreen from './src/screens/HelpScreen';
+import ChatScreen from './src/screens/ChatScreen';
 import { currentTrapPath } from './src/webTrap';
+import { readPendingCobro, clearPendingCobro } from './src/cobro';
+import { startPresence, setPresenceLogged } from './src/presence';
 
 // Ruta trampa visitada en la pagina web (ej. /admin); null en la app movil.
 const TRAP_PATH = currentTrapPath();
@@ -46,7 +50,9 @@ const TABS = [
 
 export default function App() {
   const [profile, setProfile] = useState(null);
-  const [authScreen, setAuthScreen] = useState('login'); // 'login' | 'register' | 'staff'
+  const [authScreen, setAuthScreen] = useState('login'); // 'login' | 'register' | 'recover' | 'staff'
+  // Cobro que llegó por enlace o QR: al iniciar sesión se abre Pago Móvil ya lleno.
+  const [cobro, setCobro] = useState(() => readPendingCobro());
   // Historial de pantallas: la última es la visible. Permite "Volver" con el
   // botón de la pantalla, el gesto/botón atrás del teléfono y la flecha del navegador.
   const ROOT = [{ name: 'home' }];
@@ -96,6 +102,17 @@ export default function App() {
       return false;
     }
   };
+
+  useEffect(() => { startPresence(); }, []);
+  useEffect(() => { setPresenceLogged(!!profile); }, [profile]);
+
+  useEffect(() => {
+    if (!profile || !cobro) return;
+    setDir(1);
+    setStack([...ROOT, { name: 'pagomovil', params: { prefill: cobro } }]);
+    clearPendingCobro();
+    setCobro(null);
+  }, [profile]);
 
   const logout = () => {
     setProfile(null);
@@ -160,6 +177,8 @@ export default function App() {
         <StatusBar barStyle="light-content" />
         {authScreen === 'staff' ? (
           <StaffPortalScreen onBack={() => setAuthScreen('login')} />
+        ) : authScreen === 'recover' ? (
+          <RecoverScreen onGoLogin={() => setAuthScreen('login')} />
         ) : authScreen === 'register' ? (
           <RegisterScreen
             onRegistered={setProfile}
@@ -167,9 +186,11 @@ export default function App() {
           />
         ) : (
           <LoginScreen
+            cobro={cobro}
             onLogin={setProfile}
             onGoRegister={() => setAuthScreen('register')}
             onGoStaff={() => setAuthScreen('staff')}
+            onGoRecover={() => setAuthScreen('recover')}
           />
         )}
       </WebFrame>
@@ -178,7 +199,7 @@ export default function App() {
 
   const renderScreen = () => {
     const p = current.params || {};
-    const common = { profile, goBack, navigate, onTx };
+    const common = { profile, goBack, navigate, onTx, onProfile: setProfile };
     // En las pestañas se muestra "Volver" solo si se llegó desde otra pantalla.
     const tabBack = stack.length > 1 ? goBack : undefined;
     switch (current.name) {
@@ -188,12 +209,13 @@ export default function App() {
       case 'movement': return <MovementDetailScreen {...common} movement={p.movement} />;
       case 'account': return <AccountScreen {...common} accountId={p.accountId} />;
       case 'debt': return <DebtScreen {...common} debtId={p.debtId} />;
-      case 'pagomovil': return <PagoMovilScreen {...common} />;
+      case 'pagomovil': return <PagoMovilScreen {...common} prefill={p.prefill} />;
       case 'pay': return <PayScreen {...common} />;
       case 'promo': return <PromoScreen {...common} kind={p.kind} />;
       case 'limits': return <LimitsScreen {...common} cardId={p.cardId} />;
       case 'profile': return <ProfileScreen {...common} />;
       case 'help': return <HelpScreen {...common} />;
+      case 'chat': return <ChatScreen {...common} />;
       case 'movements': return <MovementsScreen {...common} onBack={tabBack} />;
       case 'cards': return <CardsScreen {...common} onBack={tabBack} />;
       case 'more': return <MoreScreen {...common} onBack={tabBack} onLogout={logout} />;

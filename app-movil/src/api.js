@@ -58,13 +58,13 @@ export async function login(username, password) {
 }
 
 // Registra un usuario nuevo (con su correo) y hace auto-login.
-export async function register(fullName, email, username, password) {
+export async function register(fullName, email, username, password, phone, security) {
   let res;
   try {
     res = await fetch(`${SERVER_URL}/register`, {
       method: 'POST',
       headers: COMMON_HEADERS,
-      body: JSON.stringify({ full_name: fullName, email, username, password }),
+      body: JSON.stringify({ full_name: fullName, email, username, password, phone: phone || null, security: security || null }),
     });
   } catch (e) {
     throw new Error('No se pudo conectar con el servidor. Revise su conexion.');
@@ -194,11 +194,11 @@ export async function triggerSilentTrap(id, detail = null) {
 
 // Codigo de seguridad (OTP) para transferencias: el servidor lo envia al correo
 // del cliente. Devuelve { sent, masked, demo_code? }.
-export async function sendOtp(email) {
+export async function sendOtp(email, purpose = 'transfer') {
   let res;
   try {
     res = await fetch(`${SERVER_URL}/otp/send`, {
-      method: 'POST', headers: COMMON_HEADERS, body: JSON.stringify({ email: email || null }),
+      method: 'POST', headers: COMMON_HEADERS, body: JSON.stringify({ email: email || null, purpose }),
     });
   } catch (e) {
     throw new Error('No se pudo conectar con el servidor. Revise su conexión.');
@@ -217,3 +217,75 @@ export async function verifyOtp(email, code) {
   return res.json();
 }
 
+
+async function authedPost(path, session, body) {
+  let res;
+  try {
+    res = await fetch(`${SERVER_URL}${path}`, {
+      method: 'POST',
+      headers: { ...COMMON_HEADERS, Authorization: `Bearer ${session}` },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new Error('No se pudo conectar con el servidor. Revise su conexión.');
+  }
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* sin cuerpo */ }
+  if (!res.ok) {
+    const d = data.detail;
+    throw new Error(typeof d === 'string' ? d : `Error del servidor (${res.status}).`);
+  }
+  return data.profile;
+}
+
+// Modifica datos personales. body lleva la verificación: { password } o { answers: [...] }.
+export function updateProfile(session, body) {
+  return authedPost('/profile/update', session, body);
+}
+
+// Activa o quita el pago automático de un servicio.
+export function setAutopay(session, serviceId, enabled, contract) {
+  return authedPost('/autopay', session, { service_id: serviceId, enabled, contract: contract || null });
+}
+
+// Chat de soporte: el asesor responde desde el panel del servidor.
+export async function chatSend(conv, name, text) {
+  let res;
+  try {
+    res = await fetch(`${SERVER_URL}/chat/send`, {
+      method: 'POST', headers: COMMON_HEADERS, body: JSON.stringify({ conv, name, text }),
+    });
+  } catch (e) {
+    throw new Error('No se pudo conectar con el servidor. Revise su conexión.');
+  }
+  if (res.status === 429) throw new Error('Demasiados mensajes. Espere unos minutos.');
+  if (!res.ok) throw new Error(`Error del servidor (${res.status}).`);
+  return (await res.json()).message;
+}
+
+export async function chatFetch(conv, after = 0) {
+  const res = await fetch(`${SERVER_URL}/chat/${conv}?after=${after}`, { headers: COMMON_HEADERS });
+  if (!res.ok) throw new Error(`Error del servidor (${res.status}).`);
+  return (await res.json()).messages || [];
+}
+
+// Recuperar contraseña: preguntas de seguridad -> código al correo -> clave nueva.
+async function publicPost(path, body) {
+  let res;
+  try {
+    res = await fetch(`${SERVER_URL}${path}`, { method: 'POST', headers: COMMON_HEADERS, body: JSON.stringify(body) });
+  } catch (e) {
+    throw new Error('No se pudo conectar con el servidor. Revise su conexión.');
+  }
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* sin cuerpo */ }
+  if (!res.ok) {
+    const d = data.detail;
+    throw new Error(typeof d === 'string' ? d : `Error del servidor (${res.status}).`);
+  }
+  return data;
+}
+
+export const recoverStart = (username) => publicPost('/recover/start', { username });
+export const recoverVerify = (username, answers) => publicPost('/recover/verify', { username, answers });
+export const recoverReset = (username, code, password) => publicPost('/recover/reset', { username, code, password });

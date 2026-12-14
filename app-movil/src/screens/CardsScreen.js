@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, View, ScrollView } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, TextInput, View, ScrollView } from 'react-native';
 import { colors, shadow, touchMin } from '../theme';
 import Touch from '../components/Touch';
 import Icon from '../components/Icon';
 import { Blobs } from '../components/Decor';
-import { toast } from '../notify';
+import { notify, toast } from '../notify';
+import { sendOtp, verifyOtp } from '../api';
 import { fullCardNumber, cardCvv } from '../bankData';
 
 const cardColor = (i) => (i % 2 === 0 ? colors.primaryDark : colors.slate);
@@ -14,10 +15,48 @@ export default function CardsScreen({ profile, navigate, onBack }) {
   const [frozen, setFrozen] = useState({});
   const [revealed, setRevealed] = useState({});
 
+  // Reactivar exige un código enviado al correo registrado (como las transferencias).
+  const [unlock, setUnlock] = useState(null); // { id, info, code, busy }
+
+  const requestCode = async (id) => {
+    setUnlock({ id, info: null, code: '', busy: true });
+    try {
+      const info = await sendOtp(profile.email, 'card');
+      setUnlock({ id, info, code: '', busy: false });
+    } catch (e) {
+      setUnlock(null);
+      notify('Código de seguridad', e.message);
+    }
+  };
+
+  const confirmUnlock = async () => {
+    if (!/^\d{6}$/.test(unlock.code)) { notify('Código requerido', 'Escriba el código de 6 dígitos que enviamos a su correo.'); return; }
+    setUnlock((u) => ({ ...u, busy: true }));
+    let r;
+    try {
+      r = await verifyOtp(profile.email, unlock.code);
+    } catch (e) {
+      setUnlock((u) => ({ ...u, busy: false }));
+      notify('Código de seguridad', 'No se pudo verificar el código. Intente de nuevo.');
+      return;
+    }
+    if (!r.valid) {
+      setUnlock((u) => ({ ...u, busy: false, code: '' }));
+      notify('Código inválido', r.reason === 'expired'
+        ? 'El código venció o ya fue usado. Pida uno nuevo.'
+        : r.reason === 'blocked' ? 'Demasiados intentos fallidos. Pida un código nuevo.' : 'El código es incorrecto.');
+      return;
+    }
+    setFrozen((s) => ({ ...s, [unlock.id]: false }));
+    setUnlock(null);
+    toast('Tarjeta reactivada correctamente.', 'check');
+  };
+
   const toggleFreeze = (id) => {
-    const willFreeze = !frozen[id];
-    setFrozen((s) => ({ ...s, [id]: willFreeze }));
-    toast(willFreeze ? 'Tarjeta congelada: no se aceptarán consumos.' : 'Tarjeta reactivada correctamente.', willFreeze ? 'snow' : 'check');
+    if (frozen[id]) { requestCode(id); return; }
+    setFrozen((s) => ({ ...s, [id]: true }));
+    if (unlock && unlock.id === id) setUnlock(null);
+    toast('Tarjeta congelada: no se aceptarán consumos.', 'snow');
   };
   const toggleReveal = (id) => setRevealed((s) => ({ ...s, [id]: !s[id] }));
 
@@ -96,6 +135,37 @@ export default function CardsScreen({ profile, navigate, onBack }) {
                   <Text style={styles.ctrlTxt}>Límites</Text>
                 </Touch>
               </View>
+
+              {unlock && unlock.id === c.id && (
+                <View style={[styles.unlockBox, shadow]}>
+                  <Text style={styles.unlockTitle}>Reactivar {c.name}</Text>
+                  {unlock.busy && !unlock.info ? (
+                    <ActivityIndicator color={colors.primary} style={{ marginVertical: 12 }} />
+                  ) : (
+                    <>
+                      <Text style={styles.unlockSub}>
+                        {unlock.info?.sent
+                          ? `Enviamos un código de 6 dígitos a ${unlock.info.masked}. Vence en 5 minutos; revise también spam.`
+                          : unlock.info?.demo_code
+                            ? `No pudimos enviar el correo. Código de demostración: ${unlock.info.demo_code}`
+                            : 'Escriba el código que enviamos a su correo.'}
+                      </Text>
+                      <TextInput style={styles.unlockInput} value={unlock.code} maxLength={6}
+                        onChangeText={(t) => setUnlock((u) => ({ ...u, code: t.replace(/\D/g, '') }))}
+                        keyboardType="number-pad" inputMode="numeric" placeholder="••••••"
+                        placeholderTextColor={colors.placeholder} accessibilityLabel="Código de seguridad" />
+                      <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+                        <Touch style={[styles.unlockBtn, styles.unlockGhost]} onPress={() => requestCode(c.id)} hitSlop={0}>
+                          <Text style={[styles.unlockBtnTxt, { color: colors.primary }]}>Reenviar</Text>
+                        </Touch>
+                        <Touch style={styles.unlockBtn} onPress={confirmUnlock} disabled={unlock.busy} hitSlop={0}>
+                          {unlock.busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.unlockBtnTxt}>Reactivar</Text>}
+                        </Touch>
+                      </View>
+                    </>
+                  )}
+                </View>
+              )}
             </View>
           );
         })}
@@ -120,6 +190,13 @@ const styles = StyleSheet.create({
   cardBottom: { flexDirection: 'row', justifyContent: 'space-between' },
   cardMetaLabel: { color: '#d7e0ea', fontSize: 11 },
   cardMetaValue: { color: '#fff', fontSize: 13, marginTop: 2, fontWeight: '500' },
+  unlockBox: { backgroundColor: '#fff', borderRadius: 16, padding: 16, marginTop: 10 },
+  unlockTitle: { fontSize: 15, fontWeight: '800', color: colors.text },
+  unlockSub: { fontSize: 12, color: colors.muted, marginTop: 4, lineHeight: 17 },
+  unlockInput: { backgroundColor: '#f8fafc', borderRadius: 12, borderWidth: 1, borderColor: colors.border, padding: 12, fontSize: 22, letterSpacing: 8, textAlign: 'center', color: colors.text, marginTop: 10 },
+  unlockBtn: { flex: 1, minHeight: touchMin, borderRadius: 12, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
+  unlockGhost: { backgroundColor: colors.softTint },
+  unlockBtnTxt: { color: '#fff', fontWeight: '800', fontSize: 14 },
   frozenBadge: {
     position: 'absolute', top: 14, right: 14, backgroundColor: 'rgba(255,255,255,0.9)',
     borderRadius: 20, paddingHorizontal: 10, paddingVertical: 4, flexDirection: 'row', alignItems: 'center',

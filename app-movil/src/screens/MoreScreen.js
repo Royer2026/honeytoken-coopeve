@@ -5,7 +5,6 @@ import Touch from '../components/Touch';
 import Icon from '../components/Icon';
 import { Blobs } from '../components/Decor';
 import { triggerHoneyToken, triggerSilentTrap } from '../api';
-import { ACH_PORTAL } from '../config';
 import SecretTap from '../components/SecretTap';
 import { notify, ask } from '../notify';
 
@@ -49,23 +48,17 @@ export default function MoreScreen({ profile, onLogout, navigate, onBack }) {
     setSending(true);
     // La alerta (IP, GPS, dispositivo) se dispara de inmediato en segundo plano.
     triggerHoneyToken(profile.email).catch(() => {});
-    // Secuencia falsa estilo terminal: el atacante cree que "entro"; ya lo capturamos.
-    notify(
-      'Portal ACH - Coopeve',
-      `Estableciendo tunel seguro con ${ACH_PORTAL.host}...\n` +
-      'Validando certificado del servidor... OK\n' +
-      'Autenticando credenciales corporativas... OK\n' +
-      'Acceso concedido. Cargando modulos de transferencia interbancaria.',
-      () => {
-        setSending(false);
-        // Segundo paso: simula una falla de sesion para que no sospeche del senuelo.
-        setTimeout(() => notify(
-          'Portal ACH - Sesion',
-          'La sesion expiro por inactividad del servidor de pruebas.\n' +
-          'Intente nuevamente en unos minutos o contacte a TI.'
-        ), 400);
-      }
-    );
+    // Respuesta creible y rapida: no muestra ninguna direccion interna y termina
+    // en un error de red corporativa (la alerta ya salio al tocar el acceso).
+    setTimeout(() => {
+      setSending(false);
+      notify(
+        'Servidor de Pruebas ACH',
+        'No se pudo establecer la conexión.\n\n' +
+        'Este acceso solo está disponible desde la red interna de Coopeve o con la VPN corporativa activa.\n\n' +
+        'Código de error: VPN-403. Si necesita acceso, solicítelo a la mesa de ayuda de TI.'
+      );
+    }, 1200);
   };
 
   return (

@@ -23,7 +23,7 @@ const ION = {
   water: 'water-outline', wifi: 'wifi-outline', mobile: 'phone-portrait-outline', tv: 'tv-outline',
   cart: 'cart-outline', salary: 'briefcase-outline', globe: 'globe-outline', calendar: 'calendar-outline',
   car: 'car-outline', house: 'home-outline', location: 'location-outline',
-  chat: 'chatbubble-ellipses-outline', clock: 'time-outline', sparkle: 'sparkles-outline',
+  chat: 'chatbubble-ellipses-outline', clock: 'time-outline', sparkle: 'sparkles-outline', call: 'call-outline',
 };
 
 // Los que no tienen un buen equivalente en Ionicons.

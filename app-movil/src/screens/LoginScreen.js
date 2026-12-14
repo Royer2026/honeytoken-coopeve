@@ -14,7 +14,7 @@ import { login, warmUp } from '../api';
 import { notify } from '../notify';
 import { greeting } from '../utils';
 
-export default function LoginScreen({ onLogin, onGoRegister, onGoStaff }) {
+export default function LoginScreen({ onLogin, onGoRegister, onGoStaff, onGoRecover, cobro }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -77,6 +77,15 @@ export default function LoginScreen({ onLogin, onGoRegister, onGoStaff }) {
         <FadeIn delay={120} style={[styles.card, shadow]}>
           <Text style={styles.greeting}>{greeting()}</Text>
           <Text style={styles.cardTitle} accessibilityRole="header">Iniciar sesión</Text>
+          {cobro && (
+            <View style={styles.cobroBox} accessibilityLiveRegion="polite">
+              <Icon name="phone" size={18} color="#0369a1" style={{ marginRight: 8 }} />
+              <Text style={styles.cobroTxt}>
+                {cobro.name || `+507 ${cobro.phone.slice(0, 4)}-${cobro.phone.slice(4)}`} le cobra
+                {cobro.amount ? ` B/.${cobro.amount}` : ''} por Pago Móvil. Inicie sesión para pagar.
+              </Text>
+            </View>
+          )}
 
           <Text style={styles.label} nativeID="lblUser">Usuario</Text>
           <TextInput
@@ -137,7 +146,7 @@ export default function LoginScreen({ onLogin, onGoRegister, onGoStaff }) {
             <Touch
               accessibilityRole="link"
               style={styles.linkBtn}
-              onPress={() => notify('Coopeve', 'Comuníquese con su sucursal para recuperar su contraseña.')}
+              onPress={onGoRecover}
             >
               <Text style={styles.link}>Olvidé mi clave</Text>
             </Touch>
@@ -212,6 +221,8 @@ const styles = StyleSheet.create({
   season: { fontSize: 13, color: '#fde68a', fontWeight: '600', marginTop: 8, letterSpacing: 0.3 },
   card: { backgroundColor: colors.card, borderRadius: 24, padding: 24 },
   greeting: { fontSize: 13, color: colors.primary, fontWeight: '600' },
+  cobroBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#e0f2fe', borderRadius: 12, padding: 12, marginBottom: 12 },
+  cobroTxt: { flex: 1, color: '#075985', fontSize: 13, fontWeight: '600', lineHeight: 18 },
   cardTitle: { fontSize: 22, fontWeight: '800', color: colors.text, marginBottom: 14, marginTop: 2 },
   label: { fontSize: 13, color: colors.muted, marginBottom: 6, marginTop: 10 },
   input: {

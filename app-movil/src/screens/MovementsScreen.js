@@ -95,7 +95,7 @@ export default function MovementsScreen({ profile, navigate, onBack }) {
         ))}
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.accScroll}
         contentContainerStyle={styles.accRow}>
         {[{ id: 'all', label: 'Todas las cuentas' }, ...profile.accounts.map((a) => ({ id: a.id, label: shortAccount(a) }))].map((a) => (
           <Touch key={a.id} onPress={() => setAccFilter(a.id)} hitSlop={{ top: 4, bottom: 4 }}
@@ -139,7 +139,9 @@ const styles = StyleSheet.create({
   },
   searchInput: { flex: 1, paddingVertical: 12, fontSize: 15, color: colors.text, minHeight: touchMin },
   clearBtn: { width: touchMin, height: touchMin, alignItems: 'center', justifyContent: 'center', marginRight: -10 },
-  filterRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 14, gap: 8 },
+  filterRow: { flexDirection: 'row', paddingHorizontal: 16, paddingTop: 14, gap: 8, flexShrink: 0 },
+  // Altura fija: en pantallas bajas el navegador aplastaba esta fila y los chips se veían cortados.
+  accScroll: { flexGrow: 0, flexShrink: 0, minHeight: 54 },
   chip: {
     paddingHorizontal: 18, minHeight: 38, justifyContent: 'center', borderRadius: 20,
     backgroundColor: colors.chip, borderWidth: 1, borderColor: colors.border,
@@ -153,7 +155,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6, paddingRight: 12, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.14)', marginBottom: 6,
   },
   backTxt: { color: '#fff', fontSize: 15, fontWeight: '600' },
-  accRow: { paddingHorizontal: 16, paddingVertical: 10, gap: 8 },
+  accRow: { paddingHorizontal: 16, paddingVertical: 10, gap: 8, alignItems: 'center' },
   accChip: { paddingHorizontal: 14, minHeight: 34, justifyContent: 'center', borderRadius: 17, backgroundColor: '#fff', borderWidth: 1, borderColor: colors.border },
   accChipOn: { borderColor: colors.primary, backgroundColor: colors.softTint },
   accChipTxt: { fontSize: 12, color: colors.muted, fontWeight: '600' },

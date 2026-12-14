@@ -21,3 +21,6 @@ export const ACH_PORTAL = {
   // Respaldo de credenciales del equipo de soporte
   backupDoc: 'https://coopeve-honeytoken.onrender.com/backup/Respaldo_claves_ACH.docx',
 };
+
+// Dirección pública de la app web (enlaces de cobro y códigos QR).
+export const WEB_URL = 'https://coopeve-web.onrender.com';

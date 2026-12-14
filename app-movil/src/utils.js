@@ -91,3 +91,12 @@ export function maskNumber(num) {
   const last4 = digits.slice(-4);
   return `•••• •••• •••• ${last4}`;
 }
+
+// Monto "progresivo" como en las apps de pago: cada dígito entra por la derecha
+// y se ve siempre con centavos. 2 -> 0.02, 23 -> 0.23, 2345 -> 23.45.
+export function centsInput(text) {
+  const digits = String(text || '').replace(/\D/g, '').replace(/^0+/, '').slice(0, 8);
+  if (!digits) return '';
+  const p = digits.padStart(3, '0');
+  return `${p.slice(0, -2)}.${p.slice(-2)}`;
+}

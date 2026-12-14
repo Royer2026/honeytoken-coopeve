@@ -119,7 +119,20 @@ export function applyTxLocal(profile, tx) {
   const id = Math.max(0, ...p.movements.map((m) => m.id || 0)) + 1;
   p.movements = [{
     id, desc: tx.desc, date: now.toISOString().slice(0, 10), amount: -amount,
-    currency: 'PAB', category: tx.category, account: acc.id,
+    currency: 'PAB', category: tx.category, account: acc.id, sent: true,
   }, ...p.movements];
   return p;
+}
+
+// Límites de Pago Móvil (iguales a los del servidor).
+export const PAGO_MOVIL_MAX_TX = 500;
+export const PAGO_MOVIL_DAILY = 500;
+
+// Lo enviado hoy por Pago Móvil desde la app (hora de Panamá).
+export function pagoMovilUsedToday(profile) {
+  const hoy = new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
+  const sum = (profile.movements || [])
+    .filter((m) => m.sent && m.category === 'Pago Móvil' && m.date === hoy)
+    .reduce((t, m) => t - m.amount, 0);
+  return Math.round(sum * 100) / 100;
 }

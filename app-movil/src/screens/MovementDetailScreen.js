@@ -7,6 +7,7 @@ import ScreenHeader from '../components/ScreenHeader';
 import { FadeIn, PopIn } from '../components/Motion';
 import { formatMoney, formatDate } from '../utils';
 import { ask, toast } from '../notify';
+import { shareReceipt } from '../share';
 
 // Detalle de un movimiento: monto, cuenta, fecha y hora, referencia, método...
 export default function MovementDetailScreen({ movement: m, goBack, navigate }) {
@@ -59,7 +60,21 @@ export default function MovementDetailScreen({ movement: m, goBack, navigate }) 
         </FadeIn>
 
         <FadeIn delay={140} style={styles.actions}>
-          <Touch style={styles.action} onPress={() => toast('Comprobante guardado en Descargas.')} hitSlop={0}>
+          <Touch style={styles.action} onPress={() => shareReceipt({
+            title: out ? 'Pago realizado' : 'Dinero recibido',
+            amount: formatMoney(m.amount, m.currency),
+            subtitle: m.desc,
+            color: out ? '#0e7a3a' : '#15803d',
+            fileName: `comprobante-${m.ref}`,
+            rows: [
+              ['Fecha', `${formatDate(m.date)}, ${m.time}`],
+              ['Cuenta', `${m.account.type} ••${String(m.account.number).slice(-4)}`],
+              ['Método', m.method],
+              ['Categoría', m.category],
+              ['Referencia', m.ref],
+              ['Autorización', m.auth],
+            ],
+          })} hitSlop={0}>
             <Icon name="download" size={20} color={colors.primary} />
             <Text style={styles.actionTxt}>Comprobante</Text>
           </Touch>

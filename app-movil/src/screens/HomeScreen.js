@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View, ScrollView, RefreshControl } from 'react-native';
 import { colors, shadow, shadowSoft, touchMin } from '../theme';
 import Touch from '../components/Touch';
@@ -9,7 +9,8 @@ import { isChristmas, xmas, seasonGreeting } from '../season';
 import { formatMoney, greeting } from '../utils';
 import MovementRow from '../components/MovementRow';
 import { enrichAll } from '../bankData';
-import { notify } from '../notify';
+import { ask, notify } from '../notify';
+import { markSeen, unreadAdvisor } from '../chat';
 
 const QUICK = [
   { id: 'transfer', icon: 'transfer', label: 'Transferir', bg: '#dcfce7', fg: '#15803d' },
@@ -29,6 +30,29 @@ const ACC_TINT = {
 };
 
 const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+// Avisos de la campana: una vez leidos, el punto rojo desaparece y queda
+// recordado (en memoria en el telefono y en localStorage en la web).
+const _bellSeen = {};
+function bellKey(profile) {
+  return 'coopeve_avisos_' + (profile.email || profile.firstName || 'cliente');
+}
+function wasBellSeen(profile) {
+  const k = bellKey(profile);
+  if (_bellSeen[k]) return true;
+  try {
+    return typeof window !== 'undefined' && window.localStorage?.getItem(k) === '1';
+  } catch (e) {
+    return false;
+  }
+}
+function markBellSeen(profile) {
+  const k = bellKey(profile);
+  _bellSeen[k] = true;
+  try {
+    if (typeof window !== 'undefined') window.localStorage?.setItem(k, '1');
+  } catch (e) { /* sin almacenamiento */ }
+}
+
 function shortDate(iso) {
   if (!iso) return '';
   const [, m, d] = iso.split('-');
@@ -37,6 +61,17 @@ function shortDate(iso) {
 
 export default function HomeScreen({ profile, navigate }) {
   const [showBalance, setShowBalance] = useState(true);
+  const [bellSeen, setBellSeen] = useState(() => wasBellSeen(profile));
+  // Respuestas de un asesor en el chat de soporte que aún no se leyeron.
+  const [chatUnread, setChatUnread] = useState([]);
+  useEffect(() => {
+    let alive = true;
+    const check = () => unreadAdvisor(profile).then((m) => { if (alive) setChatUnread(m); });
+    check();
+    const id = setInterval(check, 20000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
+  const hasNews = !bellSeen || chatUnread.length > 0;
   const christmas = isChristmas();
 
   // Deslizar hacia abajo para actualizar (simulado: los datos ya estan al dia).
@@ -82,11 +117,29 @@ export default function HomeScreen({ profile, navigate }) {
           </View>
           <Touch
             style={styles.bell}
-            onPress={() => notify('Notificaciones', 'Tiene 2 avisos nuevos de seguridad. Revise su correo registrado.')}
-            accessibilityLabel="Notificaciones, 2 avisos nuevos"
+            onPress={() => {
+              if (chatUnread.length) {
+                const last = chatUnread[chatUnread.length - 1].text;
+                ask('Notificaciones',
+                  `Un asesor de Coopeve le respondió en el chat:\n\n“${last.length > 140 ? last.slice(0, 140) + '…' : last}”`,
+                  [{ text: 'Cerrar', style: 'cancel' }, { text: 'Abrir chat', onPress: () => navigate('chat') }]);
+                markSeen(profile, chatUnread[chatUnread.length - 1].id);
+                setChatUnread([]);
+              } else {
+                notify(
+                  'Notificaciones',
+                  bellSeen
+                    ? 'No tiene avisos nuevos. Le avisaremos aquí y en su correo registrado.'
+                    : 'Tiene 2 avisos nuevos de seguridad. Revise su correo registrado.',
+                );
+              }
+              markBellSeen(profile);
+              setBellSeen(true);
+            }}
+            accessibilityLabel={hasNews ? 'Notificaciones, hay avisos nuevos' : 'Notificaciones, sin avisos nuevos'}
           >
             <Icon name="bell" size={18} color="#fff" />
-            <View style={styles.bellDot} />
+            {hasNews && <View style={styles.bellDot} />}
           </Touch>
         </View>
 

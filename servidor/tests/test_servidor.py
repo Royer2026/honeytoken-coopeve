@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import time
+import urllib.parse
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(tempfile.mkdtemp(), "prueba.db")
@@ -27,15 +28,16 @@ main._send_telegram = lambda msg: "ok"            # simula entrega correcta
 _ENVIO_REAL = main._send_email
 main._send_email = lambda *a, **k: "no configurado"
 
-PANEL = {"authorization": "Basic " + base64.b64encode(b"seguridad:clave-de-prueba").decode()}
+
 _ip = [10]
 
 
 def call(method, path, body=None, headers=None, ip=None):
     """Cliente ASGI minimo: llama a la app sin red."""
-    raw = json.dumps(body).encode() if body is not None else b""
+    # body puede ser un dict (JSON) o bytes ya codificados (formularios del panel).
+    raw = body if isinstance(body, bytes) else (json.dumps(body).encode() if body is not None else b"")
     hdrs = [(b"host", b"test"), (b"user-agent", b"PruebaAutomatica/1.0")]
-    if body is not None:
+    if body is not None and not isinstance(body, bytes):
         hdrs.append((b"content-type", b"application/json"))
     for k, v in (headers or {}).items():
         hdrs.append((k.lower().encode(), v.encode()))
@@ -61,6 +63,19 @@ def call(method, path, body=None, headers=None, ip=None):
 
     asyncio.run(main.app(scope, receive, send))
     return out["status"], out["body"].decode("utf-8", "replace"), out["headers"]
+
+
+FORM = {"content-type": "application/x-www-form-urlencoded"}
+
+
+def panel_login(clave="clave-de-prueba", usuario="seguridad", ip=None):
+    """Inicia sesion en el panel con el formulario; devuelve (estado, cabecera cookie)."""
+    s, _b, h = call("POST", "/panel/login", urllib.parse.urlencode({"user": usuario, "password": clave}).encode(), FORM, ip=ip)
+    ck = h.get("set-cookie", "").split(";")[0]
+    return s, ({"cookie": ck} if ck else {})
+
+
+PANEL = panel_login()[1]
 
 
 def nueva_ip():
@@ -102,7 +117,7 @@ def _():
 def _():
     s, _b, _h = call("POST", "/register", {"full_name": "Prueba Débil", "username": "debil01", "email": "a@b.com", "password": "abc"}, ip=nueva_ip())
     assert s == 400, f"contraseña debil dio {s}"
-    s, _b, _h = call("POST", "/register", {"full_name": "Prueba Fuerte", "username": "fuerte01", "email": "a@b.com", "password": "Segura#2026"}, ip=nueva_ip())
+    s, _b, _h = call("POST", "/register", {"full_name": "Prueba Fuerte", "username": "fuerte01", "email": "fuerte01@b.com", "password": "Segura#2026"}, ip=nueva_ip())
     assert s == 200, f"contraseña segura dio {s}"
 
 
@@ -152,7 +167,7 @@ def _():
 def _():
     saldos = []
     for u in ("azar01", "azar02"):
-        datos = {"full_name": "Azar", "username": u, "email": "a@example.com", "password": "Segura#2026"}
+        datos = {"full_name": "Azar", "username": u, "email": f"{u}@example.com", "password": "Segura#2026"}
         saldos.append(json.loads(call("POST", "/register", datos, ip=nueva_ip())[1])["profile"]["accounts"][0]["balance"])
     assert saldos[0] != saldos[1], "los saldos no son aleatorios"
 
@@ -248,6 +263,10 @@ def _():
 def _():
     s, _b, _h = call("GET", "/panel")
     assert s == 401, f"panel sin clave dio {s}"
+    s, _b, h = call("GET", "/panel", headers={"accept": "text/html"})
+    assert s == 303 and h.get("location") == "/panel/login", "un navegador sin sesion debe ir al formulario"
+    basic = {"authorization": "Basic " + base64.b64encode(b"seguridad:clave-de-prueba").decode()}
+    assert call("GET", "/panel", headers=basic)[0] == 401, "ya no debe aceptar la clave guardada del navegador"
     s, b, _h = call("GET", "/panel", headers=PANEL)
     assert s == 200, f"panel con clave dio {s}"
     assert "Gráficos" in b and "Tiempo promedio" in b, "faltan graficos o metricas"
@@ -340,19 +359,19 @@ def _():
 
 @prueba("Seguridad", "Panel: 5 claves erróneas bloquean la IP y disparan alerta")
 def _():
-    import base64 as _b64
     ip = nueva_ip()
-    mala = {"authorization": "Basic " + _b64.b64encode(b"seguridad:incorrecta").decode()}
     for i in range(main.PANEL_MAX_FAILS - 1):
-        s, _b, _h = call("GET", "/panel", headers=mala, ip=ip)
-        assert s == 401, f"intento {i + 1} dio {s}"
-    s, _b, _h = call("GET", "/panel", headers=mala, ip=ip)
+        s, ck = panel_login("incorrecta", ip=ip)
+        assert s == 401 and not ck, f"intento {i + 1} dio {s}"
+    s, _ck = panel_login("incorrecta", ip=ip)
     assert s == 429, f"el quinto intento debia bloquear y dio {s}"
-    s, _b, _h = call("GET", "/panel", headers=PANEL, ip=ip)
+    s, _ck = panel_login(ip=ip)
     assert s == 429, "bloqueada, ni con la clave correcta debe entrar"
     assert esperar_alerta(ip, "Fuerza_Bruta_Panel"), "no hubo alerta de fuerza bruta"
-    s, _b, _h = call("GET", "/panel", headers=PANEL, ip=nueva_ip())
-    assert s == 200, "otra IP debe poder entrar"
+    s, ck = panel_login(ip=nueva_ip())
+    assert s == 303 and call("GET", "/panel", headers=ck)[0] == 200, "otra IP debe poder entrar"
+    assert call("POST", "/panel/logout", headers=ck)[0] == 303
+    assert call("GET", "/panel", headers=ck)[0] == 401, "la sesion sigue viva tras cerrar sesion"
 
 
 @prueba("RF-05", "Huella del atacante: tipo de cliente, idioma, pantalla y tiempo en la app")
@@ -391,6 +410,170 @@ def _():
             db.close()
         assert r and r.honeytoken_id == token, f"no se guardo {token}"
         assert main._decoy_group(token) == grupo and main._severity(token)[0] == sev
+
+
+QA = [{"question": "¿Nombre de su madre?", "answer": "María José"},
+      {"question": "¿Nombre de su abuela paterna?", "answer": "Rosa"}]
+
+
+def _registrar(usuario):
+    datos = {"full_name": "Cliente Prueba", "email": f"{usuario}@example.com", "username": usuario,
+             "password": "Segura#2026", "phone": "6382-4449", "security": QA}
+    s, b, _h = call("POST", "/register", datos)
+    assert s == 200, f"registro respondio {s}: {b}"
+    return json.loads(b)["profile"]
+
+
+@prueba("Perfil", "Registro con celular y preguntas de seguridad (respuestas nunca se devuelven)")
+def _():
+    p = _registrar("perfil1")
+    assert p["phone"] == "63824449", "no guardo el celular"
+    assert p["securityQuestions"] == [q["question"] for q in QA], "no devuelve las preguntas"
+    assert "Rosa" not in json.dumps(p) and "security_qa" not in p, "se filtraron las respuestas"
+
+
+@prueba("Perfil", "Modificar datos exige contraseña o respuestas correctas")
+def _():
+    p = _registrar("perfil2")
+    auth = {"authorization": "Bearer " + p["session"]}
+    s, _b, _h = call("POST", "/profile/update", {"address": "David, Chiriquí"}, headers=auth)
+    assert s == 403, f"sin verificacion respondio {s}"
+    s, _b, _h = call("POST", "/profile/update", {"password": "Otra#2026", "address": "X"}, headers=auth)
+    assert s == 403, "acepto una contraseña incorrecta"
+    s, b, _h = call("POST", "/profile/update", {"password": "Segura#2026", "address": "David, Chiriquí"}, headers=auth)
+    assert s == 200 and json.loads(b)["profile"]["address"] == "David, Chiriquí", "no guardo con contraseña"
+    s, b, _h = call("POST", "/profile/update", {"answers": ["maria jose", "ROSA"], "phone": "6111-2222"}, headers=auth)
+    assert s == 200 and json.loads(b)["profile"]["phone"] == "61112222", "no acepto las respuestas"
+    s, _b, _h = call("POST", "/profile/update", {"answers": ["Ana", "Rosa"], "phone": "6000-0000"}, headers=auth)
+    assert s == 403, "acepto una respuesta incorrecta"
+    s, _b, _h = call("POST", "/profile/update", {"address": "X"})
+    assert s == 401, "sin sesion deberia ser 401"
+
+
+@prueba("Perfil", "Pago automático se activa y se quita por servicio")
+def _():
+    p = _registrar("perfil3")
+    auth = {"authorization": "Bearer " + p["session"]}
+    s, b, _h = call("POST", "/autopay", {"service_id": "agua", "enabled": True, "contract": "10458823"}, headers=auth)
+    assert s == 200 and json.loads(b)["profile"]["autopay"]["agua"]["contract"] == "10458823"
+    s, b, _h = call("POST", "/login", {"username": "perfil3", "password": "Segura#2026"})
+    p2 = json.loads(b)["profile"]
+    assert "agua" in p2["autopay"], "no quedo guardado al volver a entrar"
+    auth = {"authorization": "Bearer " + p2["session"]}
+    s, b, _h = call("POST", "/autopay", {"service_id": "agua", "enabled": False}, headers=auth)
+    assert s == 200 and "agua" not in json.loads(b)["profile"]["autopay"]
+
+
+@prueba("Perfil", "No se repite el correo en otra cuenta (registro ni edición)")
+def _():
+    _registrar("correo1")
+    datos = {"full_name": "Otro Cliente", "email": "CORREO1@example.com", "username": "correo2",
+             "password": "Segura#2026", "phone": "6382-4449", "security": QA}
+    s, b, _h = call("POST", "/register", datos)
+    assert s == 409 and "correo" in b, f"acepto un correo repetido: {s} {b}"
+    p = _registrar("correo3")
+    auth = {"authorization": "Bearer " + p["session"]}
+    s, _b, _h = call("POST", "/profile/update", {"password": "Segura#2026", "email": "correo1@example.com"}, headers=auth)
+    assert s == 409, f"permitio cambiar a un correo ajeno: {s}"
+
+
+@prueba("Pagos", "Pago Móvil: máximo B/.500 por envío y B/.500 acumulados al día")
+def _():
+    p = _registrar("pmlimite")
+    auth = {"authorization": "Bearer " + p["session"]}
+    tx = lambda m: call("POST", "/tx", {"amount": m, "desc": "Pago Móvil a Ana", "category": "Pago Móvil"}, headers=auth)
+    s, b, _h = tx(500.01)
+    assert s == 400 and "transacción" in b, f"permitio mas del maximo por envio: {s}"
+    assert tx(300)[0] == 200 and tx(200)[0] == 200, "rechazo envios dentro del limite"
+    s, b, _h = tx(20)
+    assert s == 400 and "diario" in b, f"permitio superar el limite diario: {s} {b}"
+    s, _b, _h = call("POST", "/tx", {"amount": 20, "desc": "Netflix", "category": "Servicios"}, headers=auth)
+    assert s == 200, "el limite de Pago Móvil no debe afectar otros pagos"
+
+
+@prueba("Perfil", "Recuperar clave: preguntas, código al correo y contraseña nueva")
+def _():
+    _registrar("recupera1")
+    ip = nueva_ip()
+    s, b, _h = call("POST", "/recover/start", {"username": "recupera1"}, ip=ip)
+    assert json.loads(b)["questions"] == [q["question"] for q in QA]
+    s, b, _h = call("POST", "/recover/start", {"username": "no.existe"}, ip=ip)
+    assert s == 200 and len(json.loads(b)["questions"]) == 2, "debe responder igual a un usuario inexistente"
+    s, _b, _h = call("POST", "/recover/reset", {"username": "recupera1", "code": "000000", "password": "Nueva#2027"}, ip=ip)
+    assert s == 403, "permitio cambiar la clave sin responder las preguntas"
+    s, _b, _h = call("POST", "/recover/verify", {"username": "recupera1", "answers": ["Ana", "Rosa"]}, ip=ip)
+    assert s == 403, "acepto respuestas incorrectas"
+    s, b, _h = call("POST", "/recover/verify", {"username": "recupera1", "answers": ["maría josé", "rosa"]}, ip=ip)
+    assert s == 200, f"respuestas correctas devolvieron {s}: {b}"
+    code = json.loads(b)["demo_code"]
+    s, _b, _h = call("POST", "/recover/reset", {"username": "recupera1", "code": "999999" if code != "999999" else "111111", "password": "Nueva#2027"}, ip=ip)
+    assert s == 400, "acepto un codigo incorrecto"
+    s, b, _h = call("POST", "/recover/reset", {"username": "recupera1", "code": code, "password": "Nueva#2027"}, ip=ip)
+    assert s == 200, f"reset devolvio {s}: {b}"
+    assert call("POST", "/login", {"username": "recupera1", "password": "Segura#2026"})[0] == 401, "la clave vieja sigue sirviendo"
+    assert call("POST", "/login", {"username": "recupera1", "password": "Nueva#2027"})[0] == 200, "la clave nueva no sirve"
+
+
+@prueba("Soporte", "Chat: el cliente escribe, el asesor responde desde el panel y la app lo recibe")
+def _():
+    conv = "conv_prueba_1234567890"
+    avisos = []
+    main._send_telegram, antes = (lambda msg: avisos.append(msg) or "ok"), main._send_telegram
+    try:
+        s, b, _h = call("POST", "/chat/send", {"conv": conv, "name": "Cliente Prueba", "text": "Necesito ayuda"}, ip=nueva_ip())
+        assert s == 200, f"envio respondio {s}"
+    finally:
+        main._send_telegram = antes
+    assert avisos and "Chat de soporte" in avisos[0], "no aviso al equipo por Telegram"
+    s, _b, _h = call("POST", f"/panel/chat/{conv}", None)
+    assert s == 401, "el panel de chat debe pedir clave"
+    hdr = dict(PANEL, **FORM)
+    form = urllib.parse.urlencode({"text": "Hola, soy su asesor"}).encode()
+    s, _b, _h = call("POST", f"/panel/chat/{conv}", form, hdr)
+    assert s == 303, f"respuesta del asesor devolvio {s}"
+    s, b, _h = call("GET", f"/chat/{conv}")
+    msgs = json.loads(b)["messages"]
+    assert [m["sender"] for m in msgs] == ["cliente", "asesor"], f"mensajes: {msgs}"
+    s, b, _h = call("GET", f"/chat/{conv}?after={msgs[0]['id']}")
+    assert len(json.loads(b)["messages"]) == 1, "after no filtra"
+    s, b, _h = call("GET", "/panel/chat", headers=PANEL)
+    assert "Hola, soy su asesor" in b and "Cliente Prueba" in b
+
+
+@prueba("Panel", "Apagar una trampa exige código al correo; apagada no alerta; encender es directo")
+def _():
+    main.ALERT_EMAIL_TO, antes = "seguridad@example.com", main.ALERT_EMAIL_TO
+    try:
+        assert call("POST", "/panel/traps/ach/off", {"code": "123456"})[0] == 401, "sin sesion no se apaga"
+        s, b, _h = call("POST", "/panel/traps/ach/off", {"code": "000000"}, headers=PANEL)
+        assert s == 400, "apago sin pedir codigo"
+        s, b, _h = call("POST", "/panel/traps/ach/code", None, headers=PANEL)
+        code = json.loads(b)["demo_code"]
+        s, _b, _h = call("POST", "/panel/traps/ach/off", {"code": code}, headers=PANEL)
+        assert s == 200 and not main.trap_enabled("Acceso_Servidor_ACH"), "no se apago"
+        ip = nueva_ip()
+        call("POST", "/alert", dict(ALERTA, honeytoken_id="Acceso_Servidor_ACH"), ip=ip)
+        assert not esperar_alerta(ip, "Acceso_Servidor_ACH", 1.5), "una trampa apagada genero alerta"
+        assert "Apagada" in call("GET", "/panel", headers=PANEL)[1]
+        assert call("POST", "/panel/traps/ach/on", None, headers=PANEL)[0] == 200 and main.trap_enabled("Acceso_Servidor_ACH")
+    finally:
+        main.ALERT_EMAIL_TO = antes
+        main.set_trap("ach", True)
+
+
+@prueba("Panel", "Monitor en vivo: conectados, visitas y tiempo conectado")
+def _():
+    sid = "visita_prueba_000001"
+    assert call("POST", "/presence", {"sid": "x"})[0] == 422, "acepto un id invalido"
+    assert call("POST", "/presence", {"sid": sid})[0] == 200
+    assert call("POST", "/presence", {"sid": sid, "logged": True})[0] == 200
+    s, b, _h = call("GET", "/panel/live.json", headers=PANEL)
+    d = json.loads(b)
+    assert s == 200 and d["online"] >= 1 and d["online_logged"] >= 1 and len(d["series"]) == 60
+    call("POST", "/presence", {"sid": sid, "bye": True})
+    d2 = json.loads(call("GET", "/panel/live.json", headers=PANEL)[1])
+    assert d2["online"] == d["online"] - 1, "al cerrar la app debe salir de conectados"
+    assert call("GET", "/panel/live.json")[0] == 401
 
 
 if __name__ == "__main__":

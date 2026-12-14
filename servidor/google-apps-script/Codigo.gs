@@ -6,7 +6,10 @@
  * bandeja de entrada, sin depender de Brevo.
  *
  * Instalación (una sola vez):
- *  1. Abre https://script.google.com con tu cuenta de Gmail → "Nuevo proyecto".
+ *  0. IMPORTANTE: los clientes ven la dirección desde la que sale el correo.
+ *     Usa una cuenta de Gmail creada solo para esto (ej. coopeve.notificaciones@gmail.com),
+ *     nunca una cuenta personal, para no exponer el correo de nadie del equipo.
+ *  1. Abre https://script.google.com con ESA cuenta → "Nuevo proyecto".
  *  2. Borra lo que aparece y pega TODO este archivo.
  *  3. Configuración del proyecto (engranaje) → Propiedades del script →
  *     agrega la propiedad CLAVE con una palabra secreta inventada por ti.

@@ -7,9 +7,10 @@ import Touch from '../components/Touch';
 import Icon from '../components/Icon';
 import { FadeIn, PopIn } from '../components/Motion';
 import { Blobs } from '../components/Decor';
-import { formatMoney, receiptStamp, refNumber } from '../utils';
+import { centsInput, formatMoney, receiptStamp, refNumber } from '../utils';
 import { notify } from '../notify';
 import { sendOtp, verifyOtp } from '../api';
+import { shareReceipt } from '../share';
 
 const BENEFICIARIES = [
   { id: 'b1', name: 'Maria Gonzalez', acc: '04-01-0000-884521' },
@@ -123,7 +124,21 @@ export default function TransferScreen({ profile, goBack, onTx }) {
             <Touch
               style={[styles.button, { alignSelf: 'stretch' }]}
               pressedStyle={{ backgroundColor: colors.primaryDark }}
-              onPress={() => notify('Coopeve', 'Comprobante enviado a su correo registrado.')}
+              onPress={() => shareReceipt({
+                title: 'Transferencia exitosa',
+                amount: formatMoney(amountNum, from.currency),
+                subtitle: `a ${name || 'Cuenta destino'}`,
+                color: colors.primary,
+                fileName: `comprobante-${receipt.ref}`,
+                rows: [
+                  ['Para', name || 'Cuenta destino'],
+                  ['Cuenta', to],
+                  ['Desde', from.type],
+                  ...(detail ? [['Detalle', detail]] : []),
+                  ['Referencia', receipt.ref],
+                  ['Fecha', receipt.stamp],
+                ],
+              })}
               hitSlop={0}
             >
               <Text style={styles.buttonText}>Compartir comprobante</Text>
@@ -299,9 +314,10 @@ export default function TransferScreen({ profile, goBack, onTx }) {
             style={styles.input}
             placeholder="0.00"
             accessibilityLabel="Monto"
-            keyboardType="decimal-pad"
+            keyboardType="number-pad"
+            inputMode="numeric"
             value={amount}
-            onChangeText={setAmount}
+            onChangeText={(t) => setAmount(centsInput(t))}
             placeholderTextColor={colors.placeholder}
           />
 

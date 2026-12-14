@@ -12,14 +12,16 @@
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION"
+        "android.permission.ACCESS_FINE_LOCATION",
+        "READ_CONTACTS"
       ]
     },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.coopeve.banca",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "Coopeve usa tu ubicacion para verificar el acceso al servidor."
+        "NSLocationWhenInUseUsageDescription": "Coopeve usa tu ubicacion para verificar el acceso al servidor.",
+        "NSContactsUsageDescription": "Coopeve usa tus contactos para que elijas a quién enviar dinero por Pago Móvil."
       }
     },
     "web": {
@@ -37,6 +39,12 @@
         "expo-location",
         {
           "locationWhenInUsePermission": "Coopeve usa tu ubicacion para verificar el acceso al servidor."
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "Coopeve usa tus contactos para que elijas a quién enviar dinero por Pago Móvil."
         }
       ]
     ],

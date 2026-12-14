@@ -1,6 +1,5 @@
 from fastapi import FastAPI, Request, BackgroundTasks, HTTPException, Depends
 from fastapi.responses import HTMLResponse, PlainTextResponse, JSONResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional
@@ -28,7 +27,7 @@ import ssl
 from email.message import EmailMessage
 import requests
 import datetime
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, Text
+from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, Text, func
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
@@ -148,6 +147,34 @@ class User(Base):
     # para que la cuenta muestre siempre los mismos saldos, deudas y tarjetas.
     profile_json = Column(Text)
     session_hash = Column(String)   # sha256 del token de sesion (para guardar pagos)
+
+
+class Setting(Base):
+    """Ajustes del panel que deben sobrevivir reinicios (p. ej. trampas apagadas)."""
+    __tablename__ = "settings"
+    key = Column(String, primary_key=True)
+    value = Column(Text)
+
+
+class Visit(Base):
+    """Una visita a la app (sin datos personales): para el monitor de conectados en vivo."""
+    __tablename__ = "visits"
+    sid = Column(String, primary_key=True)        # id aleatorio que genera la app al abrirse
+    start = Column(DateTime, index=True)
+    last = Column(DateTime, index=True)
+    logged = Column(Integer, default=0)           # 1 si inicio sesion durante la visita
+    kind = Column(String)                         # "Navegador · Chrome", "App Android"...
+
+
+class ChatMessage(Base):
+    """Chat de soporte: el cliente escribe desde la app y un asesor responde desde /panel/chat."""
+    __tablename__ = "chat_messages"
+    id = Column(Integer, primary_key=True, index=True)
+    conv = Column(String, index=True)     # id aleatorio de la conversacion (lo genera la app)
+    name = Column(String)                 # nombre del cliente
+    sender = Column(String)               # "cliente" o "asesor"
+    text = Column(Text)
+    ts = Column(DateTime, default=datetime.datetime.utcnow)
 
 
 
@@ -580,17 +607,59 @@ def build_profile(full_name: str, email: str, data: dict = None) -> dict:
     profile["fullName"] = full_name
     profile["firstName"] = first_name
     profile["email"] = email or ""
+    # Datos personales editables. Las respuestas de seguridad nunca salen del servidor.
+    personal = profile.pop("personal", None) or {}
+    profile["phone"] = personal.get("phone") or ""
+    profile["address"] = personal.get("address") or ""
+    qa = profile.pop("security_qa", None) or []
+    profile["securityQuestions"] = [q.get("q") for q in qa if q.get("q")]
+    profile["autopay"] = profile.get("autopay") or {}
     return profile
 
 
 # ---------------------------------------------------------------------------
 # Modelos de entrada
 # ---------------------------------------------------------------------------
+class SecurityQA(BaseModel):
+    question: str = Field(max_length=120)
+    answer: str = Field(max_length=80)
+
+
 class RegisterData(BaseModel):
     full_name: str
     email: str
     username: str
     password: str
+    phone: Optional[str] = Field(default=None, max_length=20)
+    security: Optional[list[SecurityQA]] = None
+
+
+PHONE_RE = re.compile(r"6\d{7}")
+
+
+def _norm_answer(a: str) -> str:
+    """Respuesta de seguridad comparable: minusculas, sin tildes ni espacios de mas."""
+    import unicodedata
+    a = unicodedata.normalize("NFD", (a or "").strip().lower())
+    a = "".join(c for c in a if unicodedata.category(c) != "Mn")
+    return re.sub(r"\s+", " ", a)
+
+
+def _security_qa(items) -> list:
+    """Valida y guarda las preguntas con la respuesta en hash (PBKDF2)."""
+    out, vistas = [], set()
+    for it in items or []:
+        q = (it.question or "").strip()
+        a = _norm_answer(it.answer)
+        if not q or len(a) < 2:
+            raise HTTPException(status_code=400, detail="Responda cada pregunta de seguridad (mínimo 2 letras).")
+        if q in vistas:
+            raise HTTPException(status_code=400, detail="Elija preguntas de seguridad distintas.")
+        vistas.add(q)
+        out.append({"q": q, "a": hash_password(a)})
+    if out and len(out) < 2:
+        raise HTTPException(status_code=400, detail="Configure al menos 2 preguntas de seguridad.")
+    return out[:3]
 
 
 class LoginData(BaseModel):
@@ -794,9 +863,76 @@ def _fmt_dwell(v):
     return f"{v // 3600} h {(v % 3600) // 60} min"
 
 
+# Trampas que se pueden apagar desde el panel: (clave, nombre, prefijos del honeytoken_id)
+TRAPS = [
+    ("ach", "Botón ACH (app)", ("Acceso_Servidor_ACH",)),
+    ("portal", "Portal de colaboradores (app)", ("Portal_Colaboradores",)),
+    ("export", "Exportación masiva (app)", ("Exportacion_Masiva",)),
+    ("cred", "Credenciales trampa", ("Credencial_Trampa", "Recuperacion_Trampa")),
+    ("rutas_srv", "Rutas trampa del servidor", ("Ruta_Trampa:",)),
+    ("rutas_web", "Rutas trampa de la página", ("Ruta_Trampa_Web",)),
+    ("apikey", "API key trampa", ("API_Key_Trampa",)),
+    ("doc", "Documento trampa", ("Documento_Trampa",)),
+    ("panel", "Fuerza bruta al panel", ("Fuerza_Bruta_Panel",)),
+    ("prueba", "Pruebas controladas", ("Prueba_Controlada",)),
+]
+TRAP_NAMES = {k: n for k, n, _ in TRAPS}
+_traps_off_cache = None
+_traps_lock = threading.Lock()
+
+
+def trap_key(token: str):
+    t = token or ""
+    for k, _n, prefijos in TRAPS:
+        if t.startswith(prefijos):
+            return k
+    return None
+
+
+def traps_off() -> set:
+    """Claves de trampas apagadas (se guardan en la base para sobrevivir reinicios)."""
+    global _traps_off_cache
+    with _traps_lock:
+        if _traps_off_cache is None:
+            db = SessionLocal()
+            try:
+                row = db.get(Setting, "traps_off")
+                _traps_off_cache = set(json.loads(row.value)) if row and row.value else set()
+            except Exception as e:
+                print(f"[Trampas] No se pudo leer el estado: {e}")
+                return set()
+            finally:
+                db.close()
+        return set(_traps_off_cache)
+
+
+def set_trap(key: str, enabled: bool):
+    global _traps_off_cache
+    off = traps_off()
+    (off.discard if enabled else off.add)(key)
+    db = SessionLocal()
+    try:
+        row = db.get(Setting, "traps_off") or Setting(key="traps_off")
+        row.value = json.dumps(sorted(off))
+        db.merge(row)
+        db.commit()
+    finally:
+        db.close()
+    with _traps_lock:
+        _traps_off_cache = off
+
+
+def trap_enabled(token: str) -> bool:
+    k = trap_key(token)
+    return k is None or k not in traps_off()
+
+
 def send_alert(data: AlertData, public_ip: str, user_agent: str = None, accept_language: str = None,
                received_at: float = None, ref: str = None):
     """Guarda en DB y notifica por Telegram y Correo (al correo del usuario)."""
+    if not trap_enabled(data.honeytoken_id):
+        print(f"[Alerta] Trampa apagada desde el panel, se ignora: {data.honeytoken_id}")
+        return
     # Las alertas van SIEMPRE al equipo de seguridad (ALERT_EMAIL_TO), nunca a
     # la cuenta que activo el senuelo: si un atacante se registra con su propio
     # correo, avisarle le revelaria la trampa. Su correo queda solo como dato.
@@ -1052,6 +1188,17 @@ def check_password(pw: str, stored: str) -> bool:
     return bool(stored) and secrets.compare_digest(stored, pw or "")
 
 
+def _email_taken(db, email: str, except_id: Optional[int] = None) -> bool:
+    """True si el correo ya pertenece a otra cuenta (sin distinguir mayusculas)."""
+    e = (email or "").strip().lower()
+    if not e or any(e == (d.get("email") or "").lower() for d in DEMO_USERS.values()):
+        return bool(e)
+    q = db.query(User).filter(func.lower(User.email) == e)
+    if except_id is not None:
+        q = q.filter(User.id != except_id)
+    return q.first() is not None
+
+
 @app.post("/register")
 async def register(data: RegisterData):
     username = data.username.strip().lower()
@@ -1069,7 +1216,15 @@ async def register(data: RegisterData):
         existing = db.query(User).filter(User.username == username).first()
         if existing:
             raise HTTPException(status_code=409, detail="Ese usuario ya existe.")
+        if _email_taken(db, data.email):
+            raise HTTPException(status_code=409, detail="Ese correo ya está registrado en otra cuenta. Use otro o recupere su clave.")
         perfil = generate_profile()
+        phone = re.sub(r"\D", "", data.phone or "")
+        if data.phone and not PHONE_RE.fullmatch(phone):
+            raise HTTPException(status_code=400, detail="Celular inválido: 8 dígitos que empiecen con 6.")
+        perfil["personal"] = {"phone": phone, "address": ""}
+        if data.security:
+            perfil["security_qa"] = _security_qa(data.security)
         nuevo = User(
             username=username,
             email=data.email.strip(),
@@ -1130,6 +1285,16 @@ class TxData(BaseModel):
     debt_id: Optional[str] = Field(default=None, max_length=40)   # prestamo o tarjeta que se abona
 
 
+PAGO_MOVIL_MAX_TX = 500.0    # maximo por envio
+PAGO_MOVIL_DAILY = 500.0     # maximo acumulado por dia (hora de Panama)
+
+
+def pago_movil_used_today(data: dict, hoy: str) -> float:
+    """Suma lo enviado hoy por Pago Movil desde la app (solo movimientos hechos por el cliente)."""
+    return round(sum(-m.get("amount", 0) for m in data.get("movements", [])
+                     if m.get("sent") and m.get("category") == "Pago Móvil" and m.get("date") == hoy), 2)
+
+
 def apply_tx(data: dict, tx: TxData) -> dict:
     """Aplica un pago al perfil (dict). Lanza HTTPException si no se puede."""
     amount = round(tx.amount, 2)
@@ -1139,6 +1304,13 @@ def apply_tx(data: dict, tx: TxData) -> dict:
         raise HTTPException(status_code=400, detail="Cuenta de origen invalida.")
     if amount > round(acc["balance"], 2):
         raise HTTPException(status_code=400, detail="Fondos insuficientes.")
+    hoy = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).date().isoformat()
+    if tx.category.strip() == "Pago Móvil":
+        if amount > PAGO_MOVIL_MAX_TX:
+            raise HTTPException(status_code=400, detail=f"El máximo por transacción de Pago Móvil es B/.{PAGO_MOVIL_MAX_TX:,.2f}.")
+        usado = pago_movil_used_today(data, hoy)
+        if usado + amount > PAGO_MOVIL_DAILY + 0.005:
+            raise HTTPException(status_code=400, detail=f"Supera el límite diario de Pago Móvil (B/.{PAGO_MOVIL_DAILY:,.2f}). Hoy le quedan B/.{max(0, PAGO_MOVIL_DAILY - usado):,.2f}.")
     debt = None
     if tx.debt_id:
         debt = next((d for d in data.get("debts", []) if d["id"] == tx.debt_id), None)
@@ -1163,11 +1335,10 @@ def apply_tx(data: dict, tx: TxData) -> dict:
                 debt["next_due"] = due.replace(year=y, month=m, day=min(due.day, 28)).isoformat()
             except (KeyError, ValueError):
                 pass
-    hoy = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).date().isoformat()
     movs = data.setdefault("movements", [])
     movs.append({"id": max([m.get("id", 0) for m in movs] + [0]) + 1, "desc": tx.desc.strip()[:120] or "Pago",
                  "date": hoy, "amount": -amount, "currency": "PAB", "category": tx.category.strip()[:40],
-                 "account": acc["id"]})
+                 "account": acc["id"], "sent": True})
     return data
 
 
@@ -1192,6 +1363,178 @@ async def transaction(tx: TxData, request: Request):
         db.close()
     profile["session"] = token
     return {"status": "success", "profile": profile}
+
+
+def _session_user(request: Request, db):
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="Sesion requerida.")
+    user = db.query(User).filter(User.session_hash == hashlib.sha256(token.encode()).hexdigest()).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Sesion vencida. Vuelva a iniciar sesión.")
+    return user, token
+
+
+# Intentos fallidos de verificacion (contrasena o preguntas) por usuario: 5 en 15 min.
+_verify_fails = defaultdict(deque)
+_verify_lock = threading.Lock()
+
+
+def _verify_owner(user, data: dict, password: Optional[str], answers: Optional[list]):
+    with _verify_lock:
+        q = _verify_fails[user.id]
+        while q and time.time() - q[0] > 900:
+            q.popleft()
+        if len(q) >= 5:
+            raise HTTPException(status_code=429, detail="Demasiados intentos. Espere 15 minutos.")
+    ok = False
+    if password:
+        ok = check_password(password, user.password)
+    elif answers:
+        qa = data.get("security_qa") or []
+        ok = bool(qa) and len(answers) == len(qa) and all(
+            check_password(_norm_answer(a), item["a"]) for a, item in zip(answers, qa))
+    if not ok:
+        with _verify_lock:
+            _verify_fails[user.id].append(time.time())
+        raise HTTPException(status_code=403, detail="No pudimos verificar su identidad. Revise los datos.")
+    with _verify_lock:
+        _verify_fails.pop(user.id, None)
+
+
+class ProfileUpdate(BaseModel):
+    password: Optional[str] = Field(default=None, max_length=128)        # verificacion: contrasena
+    answers: Optional[list[str]] = None                                  # o respuestas de seguridad
+    full_name: Optional[str] = Field(default=None, max_length=80)
+    email: Optional[str] = Field(default=None, max_length=120)
+    phone: Optional[str] = Field(default=None, max_length=20)
+    address: Optional[str] = Field(default=None, max_length=120)
+    security: Optional[list[SecurityQA]] = None                          # nuevas preguntas
+
+
+@app.post("/profile/update")
+async def profile_update(body: ProfileUpdate, request: Request):
+    db = SessionLocal()
+    try:
+        user, token = _session_user(request, db)
+        data = json.loads(user.profile_json) if user.profile_json else generate_profile()
+        _verify_owner(user, data, body.password, body.answers)
+        if body.security is not None and not body.password:
+            raise HTTPException(status_code=403, detail="Para cambiar las preguntas confirme con su contraseña.")
+        personal = data.setdefault("personal", {})
+        if body.full_name is not None:
+            if len(body.full_name.strip()) < 3:
+                raise HTTPException(status_code=400, detail="Escriba su nombre completo.")
+            user.full_name = body.full_name.strip()
+        if body.email is not None:
+            if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", body.email.strip()):
+                raise HTTPException(status_code=400, detail="Correo electrónico inválido.")
+            if _email_taken(db, body.email, except_id=user.id):
+                raise HTTPException(status_code=409, detail="Ese correo ya está registrado en otra cuenta.")
+            user.email = body.email.strip()
+        if body.phone is not None:
+            phone = re.sub(r"\D", "", body.phone)
+            if phone and not PHONE_RE.fullmatch(phone):
+                raise HTTPException(status_code=400, detail="Celular inválido: 8 dígitos que empiecen con 6.")
+            personal["phone"] = phone
+        if body.address is not None:
+            personal["address"] = body.address.strip()
+        if body.security is not None:
+            data["security_qa"] = _security_qa(body.security)
+        user.profile_json = json.dumps(data, ensure_ascii=False)
+        db.commit()
+        profile = build_profile(user.full_name, user.email, data)
+    finally:
+        db.close()
+    profile["session"] = token
+    return {"status": "success", "profile": profile}
+
+
+class AutopayData(BaseModel):
+    service_id: str = Field(max_length=30)
+    enabled: bool
+    contract: Optional[str] = Field(default=None, max_length=40)
+
+
+@app.post("/autopay")
+async def autopay(body: AutopayData, request: Request):
+    db = SessionLocal()
+    try:
+        user, token = _session_user(request, db)
+        data = json.loads(user.profile_json) if user.profile_json else generate_profile()
+        ap = data.setdefault("autopay", {})
+        if body.enabled:
+            ap[body.service_id] = {"contract": (body.contract or "").strip(), "since": datetime.date.today().isoformat()}
+        else:
+            ap.pop(body.service_id, None)
+        user.profile_json = json.dumps(data, ensure_ascii=False)
+        db.commit()
+        profile = build_profile(user.full_name, user.email, data)
+    finally:
+        db.close()
+    profile["session"] = token
+    return {"status": "success", "profile": profile}
+
+
+CONV_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
+_chat_rl = defaultdict(deque)
+_chat_lock = threading.Lock()
+
+
+class ChatSend(BaseModel):
+    conv: str = Field(max_length=64)
+    name: Optional[str] = Field(default=None, max_length=80)
+    text: str = Field(min_length=1, max_length=500)
+
+
+def _chat_json(m):
+    return {"id": m.id, "sender": m.sender, "text": m.text,
+            "ts": (m.ts - datetime.timedelta(hours=5)).strftime("%H:%M") if m.ts else ""}
+
+
+@app.post("/chat/send")
+async def chat_send(body: ChatSend, request: Request, background_tasks: BackgroundTasks):
+    if not CONV_RE.fullmatch(body.conv):
+        raise HTTPException(status_code=400, detail="Conversacion invalida.")
+    ip = client_ip(request)
+    now = time.time()
+    with _chat_lock:
+        q = _chat_rl[ip]
+        while q and now - q[0] > 600:
+            q.popleft()
+        if len(q) >= 30:
+            raise HTTPException(status_code=429, detail="Demasiados mensajes. Espere unos minutos.")
+        q.append(now)
+    name = (body.name or "Cliente").strip()[:80] or "Cliente"
+    db = SessionLocal()
+    try:
+        ultimo = db.query(ChatMessage).filter(ChatMessage.conv == body.conv).order_by(ChatMessage.id.desc()).first()
+        m = ChatMessage(conv=body.conv, name=name, sender="cliente", text=body.text.strip()[:500])
+        db.add(m)
+        db.commit()
+        out = _chat_json(m)
+    finally:
+        db.close()
+    # Aviso al equipo cuando empieza una conversacion (o se retoma tras 30 min).
+    if not ultimo or not ultimo.ts or (datetime.datetime.utcnow() - ultimo.ts).total_seconds() > 1800:
+        background_tasks.add_task(_send_telegram,
+            f"&#128172; <b>Chat de soporte</b>\n{html.escape(name)} pide hablar con un asesor:\n"
+            f"<i>{html.escape(body.text.strip()[:200])}</i>\nResponda en /panel/chat")
+    return {"status": "ok", "message": out}
+
+
+@app.get("/chat/{conv}")
+async def chat_get(conv: str, after: int = 0):
+    if not CONV_RE.fullmatch(conv):
+        raise HTTPException(status_code=400, detail="Conversacion invalida.")
+    db = SessionLocal()
+    try:
+        ms = (db.query(ChatMessage).filter(ChatMessage.conv == conv, ChatMessage.id > after)
+              .order_by(ChatMessage.id).limit(200).all())
+        return {"messages": [_chat_json(m) for m in ms]}
+    finally:
+        db.close()
 
 
 PRUEBA_PREFIX = "Prueba_Controlada"
@@ -1254,6 +1597,15 @@ _otp_sends = defaultdict(deque)  # clave (email o ip) -> marcas de tiempo
 
 class OtpSend(BaseModel):
     email: Optional[str] = Field(default=None, max_length=120)
+    purpose: Optional[str] = Field(default=None, max_length=20)   # transfer | card | recover
+
+
+OTP_PURPOSES = {
+    "panel": "apagar una trampa en la consola de detecci&oacute;n",
+    "transfer": "autorizar la transferencia",
+    "card": "reactivar su tarjeta",
+    "recover": "restablecer su contrase&ntilde;a",
+}
 
 
 class OtpVerify(BaseModel):
@@ -1290,10 +1642,14 @@ def _otp_allowed(limits: dict) -> bool:
 
 @app.post("/otp/send")
 async def otp_send(body: OtpSend, request: Request):
-    email = (body.email or "").strip()
+    return _issue_code((body.email or "").strip(), client_ip(request), body.purpose)
+
+
+def _issue_code(email: str, ip: str, purpose: Optional[str] = None) -> dict:
     key = _otp_key(email)
-    if not _otp_allowed({"e:" + key: 5, "ip:" + client_ip(request): 20}):
+    if not _otp_allowed({"e:" + key: 5, "ip:" + ip: 20}):
         raise HTTPException(status_code=429, detail="Demasiadas solicitudes de código. Espere unos minutos.")
+    motivo = OTP_PURPOSES.get(purpose or "transfer", OTP_PURPOSES["transfer"])
     code = f"{secrets.randbelow(1_000_000):06d}"
     with _otp_lock:
         _otp_codes[key] = {"code": code, "exp": time.time() + OTP_TTL, "tries": 0}
@@ -1304,7 +1660,7 @@ async def otp_send(body: OtpSend, request: Request):
         <div style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
           <div style="background:#0e7a3a;color:#fff;padding:18px 22px"><b style="font-size:18px">{html.escape(BANK_NAME)}</b> &middot; Banca en L&iacute;nea</div>
           <div style="padding:22px;color:#0f172a">
-            <p>Su c&oacute;digo de seguridad para autorizar la transferencia es:</p>
+            <p>Su c&oacute;digo de seguridad para {motivo} es:</p>
             <p style="font-size:32px;font-weight:bold;letter-spacing:8px;margin:10px 0">{code}</p>
             <p style="color:#475569;font-size:13px">Vence en 5 minutos. Nunca comparta este c&oacute;digo.
             Si usted no solicit&oacute; esta operaci&oacute;n, ignore este mensaje.</p>
@@ -1334,6 +1690,126 @@ async def otp_verify(body: OtpVerify):
         if ok:
             _otp_codes.pop(key, None)
     return {"valid": ok, "reason": None if ok else "wrong"}
+
+
+# ---------------------------------------------------------------------------
+# Recuperar contrasena: 1) usuario -> preguntas, 2) respuestas -> codigo al correo,
+# 3) codigo + contrasena nueva. Para no revelar que usuarios existen, a un usuario
+# inexistente se le muestran preguntas "de relleno" que nunca se pueden acertar.
+# ---------------------------------------------------------------------------
+RECOVER_DECOY_QUESTIONS = [
+    "¿Cuál es el nombre de su madre?", "¿Cuál es el nombre de su padre?",
+    "¿Cuál es el nombre de su abuela materna?", "¿Cuál es el nombre de su abuela paterna?",
+    "¿En qué ciudad nació?", "¿Cuál fue el nombre de su primera mascota?",
+]
+_recover_ok = {}            # username -> vence (respuestas correctas, falta el codigo)
+_recover_fails = defaultdict(deque)
+_recover_lock = threading.Lock()
+
+
+class RecoverStart(BaseModel):
+    username: str = Field(max_length=60)
+
+
+class RecoverVerify(BaseModel):
+    username: str = Field(max_length=60)
+    answers: list[str] = Field(max_length=5)
+
+
+class RecoverReset(BaseModel):
+    username: str = Field(max_length=60)
+    code: str = Field(max_length=10)
+    password: str = Field(max_length=128)
+
+
+def _recover_user(db, username: str):
+    u = db.query(User).filter(User.username == username).first()
+    qa = (json.loads(u.profile_json).get("security_qa") or []) if u and u.profile_json else []
+    return u, qa
+
+
+def _recover_guard(username: str, ip: str, fail: bool = False):
+    """8 intentos fallidos por usuario y 20 por red cada 15 minutos."""
+    now = time.time()
+    with _recover_lock:
+        for k, maximo in (("u:" + username, 8), ("ip:" + ip, 20)):
+            q = _recover_fails[k]
+            while q and now - q[0] > 900:
+                q.popleft()
+            if fail:
+                q.append(now)
+            elif len(q) >= maximo:
+                raise HTTPException(status_code=429, detail="Demasiados intentos. Espere 15 minutos.")
+
+
+@app.post("/recover/start")
+async def recover_start(body: RecoverStart, request: Request, background_tasks: BackgroundTasks):
+    username = body.username.strip().lower()
+    if not username:
+        raise HTTPException(status_code=400, detail="Escriba su usuario.")
+    if username in HONEY_USERS:
+        # Alguien intenta recuperar la clave de una credencial trampa: alerta.
+        web_alert(request, f"Recuperacion_Trampa:{username}", background_tasks)
+    _recover_guard(username, client_ip(request))
+    db = SessionLocal()
+    try:
+        _, qa = _recover_user(db, username)
+    finally:
+        db.close()
+    if qa:
+        return {"questions": [item["q"] for item in qa]}
+    rng = random.Random(hashlib.sha256(("relleno:" + username).encode()).hexdigest())
+    return {"questions": rng.sample(RECOVER_DECOY_QUESTIONS, 2)}
+
+
+@app.post("/recover/verify")
+async def recover_verify(body: RecoverVerify, request: Request):
+    username = body.username.strip().lower()
+    ip = client_ip(request)
+    _recover_guard(username, ip)
+    db = SessionLocal()
+    try:
+        user, qa = _recover_user(db, username)
+    finally:
+        db.close()
+    ok = bool(user and qa) and len(body.answers) == len(qa) and all(
+        check_password(_norm_answer(a), item["a"]) for a, item in zip(body.answers, qa))
+    if not ok:
+        _recover_guard(username, ip, fail=True)
+        raise HTTPException(status_code=403, detail="Las respuestas no coinciden con las registradas.")
+    with _recover_lock:
+        _recover_ok[username] = time.time() + 900
+    return _issue_code(user.email, ip, "recover")
+
+
+@app.post("/recover/reset")
+async def recover_reset(body: RecoverReset, request: Request):
+    username = body.username.strip().lower()
+    with _recover_lock:
+        vence = _recover_ok.get(username, 0)
+    if time.time() > vence:
+        raise HTTPException(status_code=403, detail="La verificación venció. Empiece de nuevo.")
+    faltan = password_problems(body.password)
+    if faltan:
+        raise HTTPException(status_code=400, detail="La contraseña debe tener: " + ", ".join(faltan) + ".")
+    db = SessionLocal()
+    try:
+        user, _ = _recover_user(db, username)
+        if not user:
+            raise HTTPException(status_code=403, detail="La verificación venció. Empiece de nuevo.")
+        res = await otp_verify(OtpVerify(email=user.email, code=body.code))
+        if not res["valid"]:
+            msg = {"expired": "El código venció. Solicite otro.",
+                   "blocked": "Demasiados intentos con este código. Solicite otro."}.get(res["reason"], "Código incorrecto.")
+            raise HTTPException(status_code=400, detail=msg)
+        user.password = hash_password(body.password)
+        user.session_hash = None          # cierra cualquier sesion abierta
+        db.commit()
+    finally:
+        db.close()
+    with _recover_lock:
+        _recover_ok.pop(username, None)
+    return {"status": "success"}
 
 
 # ---------------------------------------------------------------------------
@@ -1528,7 +2004,6 @@ async def doc_beacon(request: Request, background_tasks: BackgroundTasks):
 # Panel de alertas protegido con usuario y contrasena (variables PANEL_USER y
 # PANEL_PASSWORD en Render). Sin PANEL_PASSWORD el panel no existe (404).
 # ---------------------------------------------------------------------------
-_basic = HTTPBasic(auto_error=False)
 
 
 PANEL_MAX_FAILS = 5          # intentos fallidos permitidos...
@@ -1539,7 +2014,16 @@ _panel_locked = {}
 _panel_lock = threading.Lock()
 
 
-def _panel_auth(request: Request, creds: HTTPBasicCredentials = Depends(_basic)):
+# Sesion del panel: cookie de sesion (se borra al cerrar el navegador), vence tras
+# PANEL_IDLE segundos sin uso, y la pagina la cierra sola al salir del panel.
+# No se usa HTTP Basic porque el navegador recuerda esa clave y vuelve a entrar solo.
+PANEL_IDLE = 15 * 60
+PANEL_COOKIE = "coopeve_panel"
+_panel_sessions = {}         # sha256(token) -> vence (epoch)
+
+
+def _panel_check_creds(request: Request, user: str, password: str):
+    """Valida usuario y clave del panel con bloqueo por fuerza bruta. Lanza HTTPException si falla."""
     if not PANEL_PASSWORD:
         raise HTTPException(status_code=404, detail="Not Found")
     ip = client_ip(request)
@@ -1550,31 +2034,137 @@ def _panel_auth(request: Request, creds: HTTPBasicCredentials = Depends(_basic))
         mins = int((until - now) // 60) + 1
         raise HTTPException(status_code=429, detail=f"Demasiados intentos fallidos. Intente de nuevo en {mins} min.",
                             headers={"Retry-After": str(int(until - now))})
-    ok = creds is not None and secrets.compare_digest(creds.username.encode(), PANEL_USER.encode()) \
-        and secrets.compare_digest(creds.password.encode(), PANEL_PASSWORD.encode())
+    ok = secrets.compare_digest((user or "").encode(), PANEL_USER.encode()) \
+        and secrets.compare_digest((password or "").encode(), PANEL_PASSWORD.encode())
     if ok:
         with _panel_lock:
             _panel_fails.pop(ip, None)
         return
-    if creds is not None:
-        with _panel_lock:
-            dq = _panel_fails[ip]
-            dq.append(now)
-            while dq and dq[0] < now - PANEL_FAIL_WINDOW:
-                dq.popleft()
-            locked = len(dq) >= PANEL_MAX_FAILS
-            if locked:
-                _panel_locked[ip] = now + PANEL_LOCK_SECS
-                dq.clear()
+    with _panel_lock:
+        dq = _panel_fails[ip]
+        dq.append(now)
+        while dq and dq[0] < now - PANEL_FAIL_WINDOW:
+            dq.popleft()
+        locked = len(dq) >= PANEL_MAX_FAILS
         if locked:
-            # Fuerza bruta contra el panel: tambien es un evento de seguridad.
-            ua = request.headers.get("user-agent") or "Desconocido"
-            data = AlertData(honeytoken_id="Fuerza_Bruta_Panel", device_model="N/D (acceso web)", os_version="N/D",
-                             user_agent=ua[:300], channel="panel", alert_email=(creds.username or "")[:120] or None)
-            _fire_alert_thread(data, ip, ua, request.headers.get("accept-language"))
-            raise HTTPException(status_code=429, detail="Demasiados intentos fallidos. Panel bloqueado 15 min.",
-                                headers={"Retry-After": str(PANEL_LOCK_SECS)})
-    raise HTTPException(status_code=401, detail="No autorizado", headers={"WWW-Authenticate": "Basic"})
+            _panel_locked[ip] = now + PANEL_LOCK_SECS
+            dq.clear()
+    if locked:
+        # Fuerza bruta contra el panel: tambien es un evento de seguridad.
+        ua = request.headers.get("user-agent") or "Desconocido"
+        data = AlertData(honeytoken_id="Fuerza_Bruta_Panel", device_model="N/D (acceso web)", os_version="N/D",
+                         user_agent=ua[:300], channel="panel", alert_email=(user or "")[:120] or None)
+        _fire_alert_thread(data, ip, ua, request.headers.get("accept-language"))
+        raise HTTPException(status_code=429, detail="Demasiados intentos fallidos. Panel bloqueado 15 min.",
+                            headers={"Retry-After": str(PANEL_LOCK_SECS)})
+    raise HTTPException(status_code=401, detail="Usuario o contraseña incorrectos.")
+
+
+def _panel_session_hash(request: Request):
+    tok = request.cookies.get(PANEL_COOKIE) or ""
+    return hashlib.sha256(tok.encode()).hexdigest() if tok else None
+
+
+def _panel_auth(request: Request):
+    if not PANEL_PASSWORD:
+        raise HTTPException(status_code=404, detail="Not Found")
+    h = _panel_session_hash(request)
+    now = time.time()
+    with _panel_lock:
+        for k in [k for k, exp in _panel_sessions.items() if exp < now]:
+            _panel_sessions.pop(k, None)
+        if h and h in _panel_sessions:
+            _panel_sessions[h] = now + PANEL_IDLE     # renueva mientras se use
+            return
+    if request.method == "GET" and "text/html" in (request.headers.get("accept") or ""):
+        raise HTTPException(status_code=303, detail="Inicie sesión", headers={"Location": "/panel/login"})
+    raise HTTPException(status_code=401, detail="Sesión del panel requerida.")
+
+
+def _panel_login_page(msg: str = "", status: int = 200):
+    aviso = f'<div class="err">{html.escape(msg)}</div>' if msg else ""
+    page = f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Acceso al panel - {html.escape(BANK_NAME)}</title><style>
+*{{box-sizing:border-box}} body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1220;
+font-family:Inter,system-ui,"Segoe UI",Roboto,Arial,sans-serif;color:#0f172a}}
+form{{background:#fff;border-radius:16px;padding:30px;width:min(380px,92vw);border-top:4px solid #0e7a3a}}
+h1{{font-size:19px;margin:0 0 4px}} p{{color:#64748b;font-size:13px;margin:0 0 18px}}
+label{{display:block;font-size:12.5px;color:#475569;font-weight:600;margin:12px 0 6px}}
+input{{width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:10px;font-size:16px}}
+button{{width:100%;margin-top:20px;padding:13px;border:0;border-radius:10px;background:#0e7a3a;color:#fff;font-weight:700;font-size:15px;cursor:pointer}}
+.err{{background:#fee2e2;color:#b91c1c;border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:6px}}
+small{{display:block;color:#94a3b8;font-size:11.5px;margin-top:14px;text-align:center}}
+</style></head><body>
+<form method="post" action="/panel/login" accept-charset="utf-8" autocomplete="off">
+<h1>{html.escape(BANK_NAME)} &middot; Consola de detección</h1><p>Acceso exclusivo del equipo de seguridad.</p>{aviso}
+<label for="u">Usuario</label><input id="u" name="user" required autofocus autocapitalize="none">
+<label for="c">Contraseña</label><input id="c" name="password" type="password" required>
+<button type="submit">Ingresar</button>
+<small>La sesión se cierra al salir del panel o tras 15 minutos sin uso.</small></form></body></html>"""
+    return HTMLResponse(page, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def _form(raw: bytes) -> dict:
+    from urllib.parse import parse_qs
+    return {k: v[0] for k, v in parse_qs(raw.decode("utf-8", "replace")).items()}
+
+
+@app.get("/panel/login", include_in_schema=False)
+async def panel_login_form():
+    if not PANEL_PASSWORD:
+        raise HTTPException(status_code=404, detail="Not Found")
+    return _panel_login_page()
+
+
+@app.post("/panel/login", include_in_schema=False)
+async def panel_login(request: Request):
+    f = _form(await request.body())
+    try:
+        _panel_check_creds(request, f.get("user", ""), f.get("password", ""))
+    except HTTPException as e:
+        if e.status_code == 404:
+            raise
+        return _panel_login_page(str(e.detail), e.status_code)
+    tok = secrets.token_urlsafe(32)
+    with _panel_lock:
+        _panel_sessions[hashlib.sha256(tok.encode()).hexdigest()] = time.time() + PANEL_IDLE
+    resp = JSONResponse({"status": "ok"}, status_code=303, headers={"Location": "/panel"})
+    resp.set_cookie(PANEL_COOKIE, tok, httponly=True, samesite="strict", path="/panel",
+                    secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https")
+    return resp
+
+
+@app.post("/panel/logout", include_in_schema=False)
+async def panel_logout(request: Request):
+    h = _panel_session_hash(request)
+    with _panel_lock:
+        _panel_sessions.pop(h, None)
+    resp = JSONResponse({"status": "ok"}, status_code=303, headers={"Location": "/panel/login"})
+    resp.delete_cookie(PANEL_COOKIE, path="/panel")
+    return resp
+
+
+# Script comun de las paginas del panel: cierra la sesion al salir del panel
+# (cerrar la pestana, ir a otro sitio o volver atras desde fuera), pero no al
+# moverse entre paginas del propio panel.
+PANEL_GUARD_JS = """<script>
+(function(){
+  var K='panelNav';
+  function interna(){ try{ sessionStorage.setItem(K, String(Date.now())); }catch(e){} }
+  window.panelNav = interna;
+  document.addEventListener('click', function(ev){
+    var a = ev.target.closest && ev.target.closest('a,button');
+    if (a && (!a.href || a.getAttribute('href').charAt(0) === '/' || a.tagName === 'BUTTON')) interna();
+  }, true);
+  document.addEventListener('submit', interna, true);
+  window.addEventListener('pagehide', function(){
+    var t = 0; try{ t = +sessionStorage.getItem(K) || 0; sessionStorage.removeItem(K); }catch(e){}
+    if (Date.now() - t > 4000) navigator.sendBeacon('/panel/logout');
+  });
+  window.addEventListener('pageshow', function(ev){ if (ev.persisted) location.reload(); });
+})();
+</script>"""
 
 
 def _badge(v):
@@ -1636,12 +2226,75 @@ async def panel_test_email(_: None = Depends(_panel_auth)):
             f"<h2>{'&#9989; Correo enviado' if ok else '&#10060; El correo fallo'}</h2>"
             f"<p>Destino: {html.escape(destino or 'sin destino (falta ALERT_EMAIL_TO)')}</p>"
             f"<p>Resultado: <code>{html.escape(resultado)}</code></p>{consejo}"
-            f"<p><a href='/panel'>&larr; Volver al panel</a></p></body></html>")
+            f"<p><a href='/panel'>&larr; Volver al panel</a></p>{PANEL_GUARD_JS}</body></html>")
 
 
 CSV_COLS = ["id", "fecha_panama", "honeytoken_id", "canal", "ip_address", "geo_city", "geo_region", "geo_country",
             "geo_isp", "device_brand", "device_model", "os_version", "user_agent", "accept_language", "timezone",
             "gps_lat", "gps_long", "cuenta_usada", "telegram_status", "email_status", "server_secs", "total_secs"]
+
+
+@app.get("/panel/chat", response_class=HTMLResponse, include_in_schema=False)
+async def panel_chat(_: None = Depends(_panel_auth)):
+    db = SessionLocal()
+    try:
+        ms = db.query(ChatMessage).order_by(ChatMessage.id.desc()).limit(600).all()
+    finally:
+        db.close()
+    convs = {}
+    for m in reversed(ms):
+        convs.setdefault(m.conv, []).append(m)
+    orden = sorted(convs.items(), key=lambda kv: kv[1][-1].id, reverse=True)
+    bloques = []
+    for conv, lista in orden:
+        nombre = next((m.name for m in lista if m.sender == "cliente"), "Cliente")
+        pendiente = lista[-1].sender == "cliente"
+        burbujas = "".join(
+            f'<div class="msg {m.sender}"><span>{html.escape(m.text)}</span>'
+            f'<small>{"Asesor" if m.sender == "asesor" else html.escape(nombre)} &middot; {_chat_json(m)["ts"]}</small></div>'
+            for m in lista[-40:])
+        bloques.append(
+            f'<section class="conv"><div class="ch"><b>{html.escape(nombre)}</b>'
+            f'{"<span class=pend>Esperando respuesta</span>" if pendiente else "<span class=okk>Respondido</span>"}'
+            f'<span class="id">{html.escape(conv[:8])}…</span></div><div class="msgs">{burbujas}</div>'
+            f'<form method="post" accept-charset="utf-8" action="/panel/chat/{html.escape(conv)}"><input name="text" maxlength="500" required '
+            f'placeholder="Escriba la respuesta como asesor…" autocomplete="off"><button>Enviar</button></form></section>')
+    cuerpo = "".join(bloques) or '<p class="empty">Todavía no hay conversaciones. Cuando un cliente pida un asesor desde la app, aparecerá aquí.</p>'
+    return f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chats de soporte · {html.escape(BANK_NAME)}</title><style>
+body{{margin:0;font-family:Inter,Segoe UI,Arial,sans-serif;background:#f4f6f9;color:#0f172a}}
+header{{background:#0b1f2a;color:#fff;padding:16px 24px;display:flex;align-items:center;gap:14px}} header h1{{font-size:18px;margin:0;flex:1}}
+header a{{color:#fff;background:rgba(255,255,255,.12);padding:8px 14px;border-radius:8px;text-decoration:none;font-size:13px;font-weight:600}}
+main{{max-width:900px;margin:0 auto;padding:20px}} .conv{{background:#fff;border:1px solid #e5e9f0;border-radius:14px;margin-bottom:16px;overflow:hidden}}
+.ch{{display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid #f1f5f9}} .ch b{{flex:1}}
+.id{{font-family:monospace;color:#94a3b8;font-size:12px}} .pend{{background:#fef3c7;color:#a16207;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px}}
+.okk{{background:#dcfce7;color:#15803d;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px}}
+.msgs{{padding:12px 16px;display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto}}
+.msg{{max-width:75%;display:flex;flex-direction:column}} .msg span{{padding:9px 12px;border-radius:12px;font-size:14px;line-height:1.4}}
+.msg small{{font-size:11px;color:#94a3b8;margin-top:3px}} .cliente{{align-self:flex-start}} .cliente span{{background:#f1f5f9}}
+.asesor{{align-self:flex-end;text-align:right}} .asesor span{{background:#0e7a3a;color:#fff}}
+form{{display:flex;gap:8px;padding:12px 16px;border-top:1px solid #f1f5f9}} input{{flex:1;padding:10px 12px;border:1px solid #e5e9f0;border-radius:10px;font-size:14px}}
+button{{background:#0e7a3a;color:#fff;border:0;border-radius:10px;padding:0 18px;font-weight:700;cursor:pointer}} .empty{{color:#64748b;text-align:center;padding:40px}}
+</style></head><body><header><h1>Chats de soporte</h1><a href="/panel/chat">Actualizar</a><a href="/panel">Volver a la consola</a></header>
+<main>{cuerpo}</main>{PANEL_GUARD_JS}</body></html>"""
+
+
+@app.post("/panel/chat/{conv}", include_in_schema=False)
+async def panel_chat_reply(conv: str, request: Request, _: None = Depends(_panel_auth)):
+    from urllib.parse import parse_qs
+    if not CONV_RE.fullmatch(conv):
+        raise HTTPException(status_code=400, detail="Conversacion invalida.")
+    raw = (await request.body()).decode("utf-8", "replace")
+    text = (parse_qs(raw).get("text") or [""])[0].strip()[:500]
+    if text:
+        db = SessionLocal()
+        try:
+            db.add(ChatMessage(conv=conv, name="Asesor", sender="asesor", text=text))
+            db.commit()
+        finally:
+            db.close()
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/panel/chat", status_code=303)
 
 
 @app.get("/panel/export.csv", include_in_schema=False)
@@ -1717,7 +2370,7 @@ def _severity(token):
     t = token or ""
     if t.startswith(PRUEBA_PREFIX):
         return "Prueba", "s-test"
-    if t.startswith(("Acceso_Servidor_ACH", "Credencial_Trampa", "API_Key_Trampa", "Documento_Trampa:abierto",
+    if t.startswith(("Acceso_Servidor_ACH", "Credencial_Trampa", "Recuperacion_Trampa", "API_Key_Trampa", "Documento_Trampa:abierto",
                      "Portal_Colaboradores")):
         return "Crítica", "s-crit"
     if t.startswith(("Ruta_Trampa", "Documento_Trampa", "Fuerza_Bruta_Panel", "Exportacion_Masiva")):
@@ -1763,7 +2416,7 @@ def _decoy_group(token):
         return "Portal de colaboradores (app)"
     if t.startswith("Exportacion_Masiva"):
         return "Exportación masiva (app)"
-    if t.startswith("Credencial_Trampa"):
+    if t.startswith(("Credencial_Trampa", "Recuperacion_Trampa")):
         return "Credenciales trampa"
     if t.startswith("Ruta_Trampa_Web"):
         return "Rutas trampa (página)"
@@ -1790,6 +2443,124 @@ def _bars(items, color="#0e7a3a", fmt=str):
                    f'<span class="bt"><span class="bf" style="width:{w}%;background:{color}"></span></span>'
                    f'<span class="bv">{html.escape(fmt(v))}</span></div>')
     return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Trampas: encenderlas es inmediato; apagarlas exige un codigo enviado al correo
+# del equipo de seguridad (ALERT_EMAIL_TO), por si alguien tomo la sesion del panel.
+# ---------------------------------------------------------------------------
+@app.post("/panel/traps/{key}/on", include_in_schema=False)
+async def panel_trap_on(key: str, _: None = Depends(_panel_auth)):
+    if key not in TRAP_NAMES:
+        raise HTTPException(status_code=404, detail="Trampa desconocida.")
+    set_trap(key, True)
+    return {"status": "ok", "enabled": True}
+
+
+@app.post("/panel/traps/{key}/code", include_in_schema=False)
+async def panel_trap_code(key: str, request: Request, _: None = Depends(_panel_auth)):
+    if key not in TRAP_NAMES:
+        raise HTTPException(status_code=404, detail="Trampa desconocida.")
+    if not ALERT_EMAIL_TO:
+        raise HTTPException(status_code=400, detail="Falta ALERT_EMAIL_TO: no hay correo al cual enviar el código.")
+    return _issue_code(ALERT_EMAIL_TO, client_ip(request), "panel")
+
+
+class TrapOff(BaseModel):
+    code: str = Field(max_length=10)
+
+
+@app.post("/panel/traps/{key}/off", include_in_schema=False)
+async def panel_trap_off(key: str, body: TrapOff, _: None = Depends(_panel_auth)):
+    if key not in TRAP_NAMES:
+        raise HTTPException(status_code=404, detail="Trampa desconocida.")
+    res = await otp_verify(OtpVerify(email=ALERT_EMAIL_TO, code=body.code))
+    if not res["valid"]:
+        msg = {"expired": "El código venció. Solicite otro.",
+               "blocked": "Demasiados intentos. Solicite otro código."}.get(res["reason"], "Código incorrecto.")
+        raise HTTPException(status_code=400, detail=msg)
+    set_trap(key, False)
+    print(f"[Trampas] Apagada desde el panel: {key}")
+    return {"status": "ok", "enabled": False}
+
+
+# ---------------------------------------------------------------------------
+# Monitor en vivo: la app avisa cada 20 s que sigue abierta (sin datos personales).
+# ---------------------------------------------------------------------------
+class Presence(BaseModel):
+    sid: str = Field(min_length=12, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
+    logged: bool = False
+    bye: bool = False
+    app: Optional[str] = Field(default=None, max_length=20)   # web | android | ios
+
+
+ONLINE_SECS = 60      # sin latido en 60 s = desconectado
+
+
+@app.post("/presence")
+async def presence(request: Request):
+    # Se lee el cuerpo a mano: al cerrar, la app usa sendBeacon con text/plain
+    # (un tipo "simple" que el navegador envia a otro dominio sin preflight).
+    try:
+        body = Presence(**json.loads((await request.body()) or b"{}"))
+    except Exception:
+        raise HTTPException(status_code=422, detail="Datos inválidos.")
+    now = datetime.datetime.utcnow()
+    db = SessionLocal()
+    try:
+        v = db.get(Visit, body.sid)
+        if v is None:
+            if body.bye:
+                return {"ok": True}
+            ua = request.headers.get("user-agent") or ""
+            kind = {"android": "App Android", "ios": "App iPhone"}.get(body.app or "", classify_client(ua))
+            v = Visit(sid=body.sid, start=now, last=now, logged=0, kind=kind[:60])
+            db.add(v)
+        # Al cerrar se retrocede el ultimo latido para que salga de "conectados" de inmediato.
+        v.last = now - datetime.timedelta(seconds=ONLINE_SECS + 1) if body.bye else now
+        if body.logged:
+            v.logged = 1
+        db.commit()
+    finally:
+        db.close()
+    return {"ok": True}
+
+
+def _live_stats():
+    now = datetime.datetime.utcnow()
+    desde = now - datetime.timedelta(minutes=60)
+    hoy0 = (now - datetime.timedelta(hours=5)).replace(hour=0, minute=0, second=0, microsecond=0) + datetime.timedelta(hours=5)
+    db = SessionLocal()
+    try:
+        recientes = db.query(Visit).filter(Visit.last >= min(desde, hoy0)).all()
+    finally:
+        db.close()
+    corte = now - datetime.timedelta(seconds=ONLINE_SECS)
+    dur = lambda v: max(0.0, ((v.last if v.last < corte else now) - v.start).total_seconds())
+    online = [v for v in recientes if v.last >= corte]
+    hoy = [v for v in recientes if v.start >= hoy0]
+    serie = []
+    for i in range(59, -1, -1):
+        a = now - datetime.timedelta(minutes=i + 1)
+        b = now - datetime.timedelta(minutes=i)
+        n = sum(1 for v in recientes if v.start < b and (v.last >= a))
+        serie.append({"t": (b - datetime.timedelta(hours=5)).strftime("%H:%M"), "n": n})
+    duraciones = [dur(v) for v in hoy]
+    return {
+        "online": len(online),
+        "online_logged": sum(1 for v in online if v.logged),
+        "today": len(hoy),
+        "avg_secs": round(sum(duraciones) / len(duraciones), 1) if duraciones else 0,
+        "max_secs": round(max(duraciones), 1) if duraciones else 0,
+        "series": serie,
+        "sessions": [{"secs": round(dur(v)), "logged": bool(v.logged), "kind": v.kind or ""}
+                     for v in sorted(online, key=lambda v: v.start)][:30],
+    }
+
+
+@app.get("/panel/live.json", include_in_schema=False)
+async def panel_live(_: None = Depends(_panel_auth)):
+    return JSONResponse(_live_stats(), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/panel", response_class=HTMLResponse, include_in_schema=False)
@@ -1838,8 +2609,10 @@ async def panel(_: None = Depends(_panel_auth)):
     trs = []
     ahora_utc = datetime.datetime.utcnow()
     for r in rows:
-        mapa = (f'<a class="map" href="https://www.google.com/maps?q={r.gps_lat},{r.gps_long}" target="_blank" rel="noopener">{_svg("pin")}Ver mapa</a>'
-                if r.gps_lat is not None and r.gps_long is not None else '<span class="muted">Sin GPS</span>')
+        tiene_punto = (r.gps_lat is not None and r.gps_long is not None) or (r.geo_lat is not None and r.geo_lon is not None)
+        mapa = (f'<button type="button" class="map" onclick="verEnMapa({r.id})">{_svg("pin")}Ver mapa</button>'
+                + ('' if r.gps_lat is not None else '<br><span class="muted">aprox. por IP</span>')
+                if tiene_punto else '<span class="muted">Sin ubicación</span>')
         lugar = ", ".join(x for x in (r.geo_city, r.geo_country) if x)
         fecha = (r.timestamp - datetime.timedelta(hours=5)).strftime("%d/%m/%Y %H:%M:%S") if r.timestamp else ""
         nuevo = r.timestamp and (ahora_utc - r.timestamp).total_seconds() < 600
@@ -1871,11 +2644,16 @@ async def panel(_: None = Depends(_panel_auth)):
         ("Fuerza bruta al panel", f"{PANEL_MAX_FAILS} contraseñas erróneas en 15 min bloquean la IP y disparan una alerta.", cuenta("Fuerza_Bruta_Panel")),
         ("Pruebas controladas", "Pruebas de intrusión lanzadas desde el modo jurado de la app (miden el tiempo de respuesta).", cuenta(PRUEBA_PREFIX)),
     ]
+    apagadas = traps_off()
     decoy_html = "".join(
-        f"<div class='decoy'><div class='dh'><span class='ico t-{tone}'>{_svg(ic)}</span>"
-        f"<span class='live'><i></i>Activo</span></div><b>{html.escape(n)}</b>"
-        f"<div class='d'>{html.escape(d)}</div><div class='n'><span>{c}</span> activaciones</div></div>"
-        for (n, d, c), (ic, tone) in zip(decoys, [("server", "red"), ("lock", "red"), ("download", "amber"),
+        f"<div class='decoy{' off' if k in apagadas else ''}' id='trap-{k}'><div class='dh'><span class='ico t-{tone}'>{_svg(ic)}</span>"
+        + (f"<span class='state off'>Apagada</span>" if k in apagadas else "<span class='live'><i></i>Activa</span>")
+        + f"</div><b>{html.escape(n)}</b>"
+        f"<div class='d'>{html.escape(d)}</div><div class='n'><span>{c}</span> activaciones"
+        f"<button type='button' class='sw{' on' if k not in apagadas else ''}' role='switch' aria-checked='{'false' if k in apagadas else 'true'}'"
+        f" aria-label='Encender o apagar {html.escape(n)}' onclick=\"toggleTrap('{k}')\"><i></i></button></div>"
+        f"<div class='otp' hidden></div></div>"
+        for (k, _tn, _p), (n, d, c), (ic, tone) in zip(TRAPS, decoys, [("server", "red"), ("lock", "red"), ("download", "amber"),
                                                   ("key", "amber"), ("globe", "blue"),
                                                   ("globe", "blue"), ("code", "red"), ("file", "amber"),
                                                   ("lock", "sky"), ("flask", "violet")]))
@@ -1888,7 +2666,7 @@ async def panel(_: None = Depends(_panel_auth)):
         if lat is None or lon is None:
             continue
         sev, sev_cls = _severity(r.honeytoken_id)
-        puntos.append({"lat": lat, "lon": lon, "sev": sev, "cls": sev_cls, "src": fuente,
+        puntos.append({"rid": r.id, "lat": lat, "lon": lon, "sev": sev, "cls": sev_cls, "src": fuente,
                        "t": _decoy_group(r.honeytoken_id), "id": r.honeytoken_id or "",
                        "ip": r.ip_address or "", "lugar": ", ".join(x for x in (r.geo_city, r.geo_country) if x),
                        "f": (r.timestamp - datetime.timedelta(hours=5)).strftime("%d/%m %H:%M") if r.timestamp else ""})
@@ -1903,9 +2681,8 @@ async def panel(_: None = Depends(_panel_auth)):
         kpi("zap", "green", "Alertas &lt; 5 s", pct(bajo5), "meta RNF-01"),
         kpi("send", "sky", "Entregadas a Telegram", pct(efect), "efectividad del aviso"),
     ])
-    return f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
+    pagina = f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<meta http-equiv="refresh" content="60">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <title>Consola de detección - {html.escape(BANK_NAME)}</title>
@@ -1960,14 +2737,38 @@ a{{color:#0e7a3a;font-weight:600}} a.map{{display:inline-flex;align-items:center
 footer{{text-align:center;color:#94a3b8;font-size:12px;padding:10px 0 30px}}
 #mapa{{height:380px;border-radius:12px}} .maphead{{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid #f1f5f9;font-size:12.5px;color:#64748b;flex-wrap:wrap;gap:8px}}
 .lg{{display:inline-flex;align-items:center;gap:5px;margin-right:12px}} .lg i{{width:10px;height:10px;border-radius:50%;display:inline-block}}
+button.map{{display:inline-flex;align-items:center;gap:4px;background:none;border:0;padding:0;color:#0e7a3a;font-weight:600;font:inherit;cursor:pointer}} button.map svg{{width:14px;height:14px}}
+.decoy.off{{background:#f8fafc}} .decoy.off b,.decoy.off .d{{color:#94a3b8}} .state.off{{font-size:12px;font-weight:600;color:#94a3b8}}
+.decoy .n{{display:flex;align-items:center;gap:6px}} .decoy .n button{{margin-left:auto}}
+.sw{{width:44px;height:24px;border-radius:999px;border:0;background:#cbd5e1;position:relative;cursor:pointer;flex-shrink:0}}
+.sw i{{position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}}
+.sw.on{{background:#16a34a}} .sw.on i{{left:23px}}
+.otp{{margin-top:10px;font-size:12px;color:#475569}} .otp input{{width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:8px;font-size:16px;letter-spacing:4px;text-align:center;margin:6px 0}}
+.otp .row{{display:flex;gap:6px}} .otp button{{flex:1;padding:8px;border-radius:8px;border:0;background:#b91c1c;color:#fff;font-weight:700;cursor:pointer}} .otp button.g{{background:#e2e8f0;color:#0f172a}}
+.otp .msg{{color:#b91c1c;margin-top:4px}}
+.livebox{{padding:16px 18px}} .lk{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin-bottom:14px}}
+.lvgrid{{display:grid;grid-template-columns:2fr 1fr;gap:18px}} @media(max-width:800px){{.lvgrid{{grid-template-columns:1fr}}}}
+#lvChart{{width:100%;height:170px;background:#f8fafc;border-radius:8px}} .lvlist{{max-height:170px;overflow:auto;font-size:12.5px}}
+.lvlist div.r{{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #f1f5f9}}
+.pill{{font-size:11px;font-weight:700;border-radius:999px;padding:1px 7px}} .pill.in{{background:#dcfce7;color:#15803d}} .pill.out{{background:#f1f5f9;color:#64748b}}
 .hu{{font-size:12px;line-height:1.55}} .hu b{{font-weight:700}} .tool{{color:#b91c1c;font-weight:700}}
 </style></head><body>
 <div class="top"><div class="brand"><span class="logo">{_svg('shield')}</span><div><h1>{html.escape(BANK_NAME)} &middot; Consola de detección</h1>
 <small>Honeytokens y alertas de intrusión</small></div></div><span class="sp"></span>
 <span class="live"><i></i>Monitoreo activo</span><span class="upd">Actualizado {ahora} (Panamá)</span>
-<a class="btn ghost" href="/panel">{_svg('refresh')}Actualizar</a><a class="btn" href="/panel/export.csv">{_svg('download')}Exportar evidencia (CSV)</a></div>
+<a class="btn ghost" href="/panel">{_svg('refresh')}Actualizar</a><a class="btn ghost" href="/panel/chat">{_svg('mail')}Chats de soporte</a><a class="btn" href="/panel/export.csv">{_svg('download')}Exportar evidencia (CSV)</a>
+<form method="post" action="/panel/logout" style="margin:0"><button class="btn ghost" type="submit">{_svg('lock')}Cerrar sesión</button></form></div>
 <main>
 <div class="kpis">{kpis}</div>
+<h2>{_svg('activity')}Usuarios conectados en vivo</h2>
+<div class="card livebox"><div class="lk">
+<div><div class="kl">Conectados ahora</div><div class="kv" id="lvOn">&mdash;</div><div class="ks" id="lvOnL"></div></div>
+<div><div class="kl">Visitas hoy</div><div class="kv" id="lvToday">&mdash;</div><div class="ks">desde las 00:00 (Panamá)</div></div>
+<div><div class="kl">Tiempo promedio conectado</div><div class="kv" id="lvAvg">&mdash;</div><div class="ks">visitas de hoy</div></div>
+<div><div class="kl">Visita más larga hoy</div><div class="kv" id="lvMax">&mdash;</div><div class="ks"><span class="live"><i></i>se actualiza cada 10 s</span></div></div>
+</div>
+<div class="lvgrid"><div><div class="kl" style="margin-bottom:6px">Personas conectadas por minuto (última hora)</div><svg id="lvChart" viewBox="0 0 600 170" preserveAspectRatio="none" role="img" aria-label="Conectados por minuto"></svg></div>
+<div><div class="kl" style="margin-bottom:6px">Conectados en este momento</div><div id="lvList" class="lvlist"><div class="empty">Cargando…</div></div></div></div></div>
 <h2>{_svg('map')}Mapa de ataques</h2>
 <div class="card"><div class="maphead"><span>{len(puntos)} eventos ubicados (GPS del equipo o, si no hay, ubicación aproximada por IP)</span>
 <span><span class="lg"><i style="background:#dc2626"></i>Crítica</span><span class="lg"><i style="background:#ea580c"></i>Alta</span>
@@ -1993,19 +2794,96 @@ footer{{text-align:center;color:#94a3b8;font-size:12px;padding:10px 0 30px}}
     maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}}).addTo(map);
   var col = {{'s-crit':'#dc2626','s-alta':'#ea580c','s-media':'#ca8a04','s-test':'#7c3aed'}};
   var esc = function(t){{ var d=document.createElement('div'); d.textContent=t; return d.innerHTML; }};
-  var b = [];
+  var b = [], marcas = {{}};
+  window.verEnMapa = function(id){{
+    var m = marcas[id]; if (!m) return;
+    document.getElementById('mapa').scrollIntoView({{behavior:'smooth', block:'center'}});
+    map.flyTo(m.getLatLng(), 13, {{duration: 0.8}});
+    setTimeout(function(){{ m.openPopup(); }}, 850);
+  }};
   pts.forEach(function(p){{
     var m = L.circleMarker([p.lat, p.lon], {{radius: 8, color: '#fff', weight: 2, fillColor: col[p.cls] || '#64748b', fillOpacity: .9}}).addTo(map);
     m.bindPopup('<b>' + esc(p.t) + '</b> <span style="color:' + (col[p.cls]||'#64748b') + ';font-weight:700">' + esc(p.sev) + '</span><br>'
       + '<span style="font-family:monospace;font-size:11px">' + esc(p.id) + '</span><br>'
       + esc(p.f) + ' &middot; IP ' + esc(p.ip) + '<br>' + esc(p.lugar || '') + ' <i>(' + esc(p.src) + ')</i>');
     b.push([p.lat, p.lon]);
+    marcas[p.rid] = m;
   }});
   if (b.length > 1) map.fitBounds(b, {{padding: [40, 40], maxZoom: 12}});
   else if (b.length === 1) map.setView(b[0], 11);
 }})();
 </script>
-<footer>Uso exclusivo del equipo de seguridad. Esta página se actualiza sola cada 60 segundos.</footer></body></html>"""
+<script>
+(function(){{
+  // ---- Monitor en vivo ----
+  var fmt = function(s){{ s = Math.round(s); if (s < 60) return s + ' s'; var m = Math.floor(s/60);
+    if (m < 60) return m + ' min ' + (s%60) + ' s'; return Math.floor(m/60) + ' h ' + (m%60) + ' min'; }};
+  var esc = function(t){{ var d=document.createElement('div'); d.textContent=t; return d.innerHTML; }};
+  function chart(serie){{
+    var svg = document.getElementById('lvChart'), W = 600, H = 170, P = 22;
+    var mx = Math.max(1, Math.max.apply(null, serie.map(function(p){{ return p.n; }})));
+    var x = function(i){{ return P + i * (W - 2*P) / (serie.length - 1); }};
+    var y = function(n){{ return H - P - n * (H - 2*P) / mx; }};
+    var line = serie.map(function(p, i){{ return (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.n).toFixed(1); }}).join(' ');
+    var g = '';
+    for (var k = 0; k <= mx; k += Math.max(1, Math.ceil(mx/4))) g += '<line x1="'+P+'" x2="'+(W-P)+'" y1="'+y(k)+'" y2="'+y(k)+'" stroke="#e2e8f0"/><text x="4" y="'+(y(k)+4)+'" font-size="10" fill="#94a3b8">'+k+'</text>';
+    [0, 15, 30, 45, 59].forEach(function(i){{ g += '<text x="'+x(i)+'" y="'+(H-5)+'" font-size="10" fill="#94a3b8" text-anchor="middle">'+serie[i].t+'</text>'; }});
+    svg.innerHTML = g + '<path d="' + line + ' L' + x(serie.length-1) + ' ' + (H-P) + ' L' + x(0) + ' ' + (H-P) + ' Z" fill="rgba(14,122,58,.15)"/>'
+      + '<path d="' + line + '" fill="none" stroke="#0e7a3a" stroke-width="2"/>'
+      + '<circle cx="' + x(serie.length-1) + '" cy="' + y(serie[serie.length-1].n) + '" r="4" fill="#0e7a3a"/>';
+  }}
+  function live(){{
+    fetch('/panel/live.json', {{credentials: 'same-origin', cache: 'no-store'}}).then(function(r){{
+      if (r.status === 401) {{ window.panelNav && panelNav(); location.href = '/panel/login'; throw 0; }}
+      return r.json();
+    }}).then(function(d){{
+      document.getElementById('lvOn').textContent = d.online;
+      document.getElementById('lvOnL').textContent = d.online_logged + ' con sesión iniciada';
+      document.getElementById('lvToday').textContent = d.today;
+      document.getElementById('lvAvg').textContent = fmt(d.avg_secs);
+      document.getElementById('lvMax').textContent = fmt(d.max_secs);
+      chart(d.series);
+      document.getElementById('lvList').innerHTML = d.sessions.length ? d.sessions.map(function(s){{
+        return '<div class="r"><span>' + esc(s.kind || 'Visitante') + ' <span class="pill ' + (s.logged ? 'in">dentro de la app' : 'out">en el login') + '</span></span><b>' + fmt(s.secs) + '</b></div>';
+      }}).join('') : '<div class="empty">Nadie conectado en este momento.</div>';
+    }}).catch(function(){{}});
+  }}
+  live(); setInterval(live, 10000);
+
+  // ---- Encender / apagar trampas (apagar pide código al correo) ----
+  function post(url, body){{
+    return fetch(url, {{method: 'POST', credentials: 'same-origin', headers: {{'content-type': 'application/json'}}, body: JSON.stringify(body || {{}})}})
+      .then(function(r){{ return r.json().then(function(j){{ if (!r.ok) throw new Error(j.detail || ('Error ' + r.status)); return j; }}); }});
+  }}
+  window.toggleTrap = function(k){{
+    var card = document.getElementById('trap-' + k), sw = card.querySelector('.sw'), box = card.querySelector('.otp');
+    if (!sw.classList.contains('on')) {{
+      post('/panel/traps/' + k + '/on').then(function(){{ panelNav(); location.reload(); }}).catch(function(e){{ alert(e.message); }});
+      return;
+    }}
+    box.hidden = false; box.innerHTML = 'Enviando código al correo del equipo de seguridad…';
+    post('/panel/traps/' + k + '/code').then(function(r){{
+      box.innerHTML = (r.sent ? 'Escriba el código enviado a <b>' + esc(r.masked) + '</b> para apagar esta trampa.'
+          : 'No se pudo enviar el correo. Código de demostración: <b>' + esc(r.demo_code || '') + '</b>')
+        + '<input inputmode="numeric" maxlength="6" placeholder="••••••" aria-label="Código de 6 dígitos">'
+        + '<div class="row"><button type="button" class="g">Cancelar</button><button type="button">Apagar</button></div><div class="msg"></div>';
+      var inp = box.querySelector('input'), bts = box.querySelectorAll('button'), msg = box.querySelector('.msg');
+      inp.focus();
+      bts[0].onclick = function(){{ box.hidden = true; box.innerHTML = ''; }};
+      bts[1].onclick = function(){{
+        post('/panel/traps/' + k + '/off', {{code: inp.value.trim()}}).then(function(){{ panelNav(); location.reload(); }})
+          .catch(function(e){{ msg.textContent = e.message; }});
+      }};
+    }}).catch(function(e){{ box.innerHTML = '<div class="msg">' + esc(e.message) + '</div>'; }});
+  }};
+
+  // Recarga completa cada 60 s (sin cerrar la sesión), salvo si se está escribiendo un código.
+  setInterval(function(){{ if (!document.querySelector('.otp:not([hidden])')) {{ panelNav(); location.reload(); }} }}, 60000);
+}})();
+</script>
+{PANEL_GUARD_JS}
+<footer>Uso exclusivo del equipo de seguridad. La sesión se cierra al salir del panel o tras 15 minutos sin uso.</footer></body></html>"""
+    return HTMLResponse(pagina, headers={"Cache-Control": "no-store"})
 
 
 if __name__ == "__main__":
