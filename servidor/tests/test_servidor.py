@@ -574,6 +574,34 @@ def _():
         main._send_email = antes
 
 
+@prueba("Seguridad", "Activar un señuelo suspende la cuenta; el panel la reactiva")
+def _():
+    p = _registrar("bloqueo1")
+    auth = {"authorization": "Bearer " + p["session"]}
+    # El usuario con sesion activa la trampa ACH -> se suspende su cuenta
+    s, b, _h = call("POST", "/alert", dict(ALERTA, honeytoken_id="Acceso_Servidor_ACH"), headers=auth, ip=nueva_ip())
+    assert s == 200 and json.loads(b).get("locked") is True, f"no suspendio la cuenta: {b}"
+    assert main.is_blocked("bloqueo1"), "la cuenta no quedo marcada como bloqueada"
+    # La sesion quedo cerrada
+    s, _b, _h = call("POST", "/tx", {"amount": 1, "desc": "x", "category": "x"}, headers=auth)
+    assert s == 401, "la sesion deberia estar cerrada"
+    # Con la clave correcta ya no entra: mensaje de soporte
+    s, b, _h = call("POST", "/login", {"username": "bloqueo1", "password": "Segura#2026"})
+    assert s == 403 and "soporte" in b.lower(), f"deberia pedir contactar a soporte: {s} {b}"
+    # Aparece en el panel
+    assert "Cuentas suspendidas por seguridad" in call("GET", "/panel", headers=PANEL)[1]
+    # Reactivar desde el panel
+    assert call("POST", "/panel/accounts/bloqueo1/unblock")[0] == 401, "sin sesion no se reactiva"
+    s, _b, _h = call("POST", "/panel/accounts/bloqueo1/unblock", headers=PANEL)
+    assert s == 200 and not main.is_blocked("bloqueo1"), "no se reactivo"
+    # Reactivada: ya puede entrar
+    s, _b, _h = call("POST", "/login", {"username": "bloqueo1", "password": "Segura#2026"})
+    assert s == 200, f"tras reactivar deberia entrar y dio {s}"
+    # Una trampa sin sesion (curl) NO bloquea ninguna cuenta
+    call("POST", "/alert", dict(ALERTA, honeytoken_id="Acceso_Servidor_ACH"), ip=nueva_ip())
+    assert not main.is_blocked("bloqueo1"), "una trampa sin sesion no debe bloquear"
+
+
 @prueba("Panel", "Apagar una trampa exige código al correo; apagada no alerta; encender es directo")
 def _():
     main.ALERT_EMAIL_TO, antes = "seguridad@example.com", main.ALERT_EMAIL_TO

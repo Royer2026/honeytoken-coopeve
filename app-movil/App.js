@@ -51,6 +51,7 @@ const TABS = [
 export default function App() {
   const [profile, setProfile] = useState(null);
   const [authScreen, setAuthScreen] = useState('login'); // 'login' | 'register' | 'recover' | 'staff'
+  const [authNotice, setAuthNotice] = useState(null); // aviso en el login (p. ej. cuenta suspendida)
   // Cobro que llegó por enlace o QR: al iniciar sesión se abre Pago Móvil ya lleno.
   const [cobro, setCobro] = useState(() => readPendingCobro());
   // Historial de pantallas: la última es la visible. Permite "Volver" con el
@@ -114,11 +115,16 @@ export default function App() {
     setCobro(null);
   }, [profile]);
 
-  const logout = () => {
+  const logout = (notice = null) => {
     setProfile(null);
     setAuthScreen('login');
     setStack(ROOT);
+    setAuthNotice(typeof notice === 'string' ? notice : null);
   };
+  // Un señuelo activado dentro de la app suspende la cuenta y la saca al login.
+  const lockAccount = () => logout(
+    'Su cuenta fue suspendida por seguridad tras detectar actividad no autorizada. '
+    + 'Comuníquese con el soporte técnico de Coopeve para reactivarla.');
 
   // Botón "atrás" de Android.
   useEffect(() => {
@@ -187,8 +193,10 @@ export default function App() {
         ) : (
           <LoginScreen
             cobro={cobro}
+            notice={authNotice}
+            onDismissNotice={() => setAuthNotice(null)}
             onLogin={setProfile}
-            onGoRegister={() => setAuthScreen('register')}
+            onGoRegister={() => { setAuthNotice(null); setAuthScreen('register'); }}
             onGoStaff={() => setAuthScreen('staff')}
             onGoRecover={() => setAuthScreen('recover')}
           />
@@ -218,7 +226,7 @@ export default function App() {
       case 'chat': return <ChatScreen {...common} />;
       case 'movements': return <MovementsScreen {...common} onBack={tabBack} />;
       case 'cards': return <CardsScreen {...common} onBack={tabBack} />;
-      case 'more': return <MoreScreen {...common} onBack={tabBack} onLogout={logout} />;
+      case 'more': return <MoreScreen {...common} onBack={tabBack} onLogout={logout} onLocked={lockAccount} />;
       default: return <HomeScreen {...common} />;
     }
   };

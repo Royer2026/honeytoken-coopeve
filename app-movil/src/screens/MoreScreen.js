@@ -16,7 +16,7 @@ const MENU = [
   { icon: 'chat', label: 'Ayuda y soporte', go: 'help' },
 ];
 
-export default function MoreScreen({ profile, onLogout, navigate, onBack }) {
+export default function MoreScreen({ profile, onLogout, onLocked, navigate, onBack }) {
   const [sending, setSending] = useState(false);
   const [exporting, setExporting] = useState(false);
 
@@ -32,33 +32,33 @@ export default function MoreScreen({ profile, onLogout, navigate, onBack }) {
         onPress: async () => {
           setExporting(true);
           // La alerta sale en segundo plano; la espera es fija para que no se note nada.
-          triggerSilentTrap('Exportacion_Masiva', profile.email);
+          triggerSilentTrap('Exportacion_Masiva', profile.email, profile.session);
           await new Promise((r) => setTimeout(r, 2200));
           setExporting(false);
-          const ref = 'EXP-' + Math.random().toString(36).slice(2, 8).toUpperCase();
-          notify('Solicitud recibida',
-            `Su archivo se está preparando. Por seguridad se enviará a su correo registrado en un plazo de 24 horas.\n\nReferencia: ${ref}`);
+          suspender();
         },
       },
     ],
   );
 
   // --- HONEYTOKEN: el senuelo. Para el atacante parece un acceso interno real. ---
+  // Un señuelo activado: la alerta (IP, GPS, dispositivo) ya salió. Se suspende la
+  // cuenta (cuentas reales) y se saca al login con el mensaje de soporte.
+  const suspender = () => {
+    if (!profile.session) {
+      // Cuenta demo (sin sesión en el servidor): no hay cuenta real que suspender.
+      notify('Acceso no autorizado',
+        'Esta acción quedó registrada por el sistema de seguridad. En una cuenta real, se suspendería y tendría que contactar a soporte técnico.');
+      return;
+    }
+    onLocked && onLocked();
+  };
+
   const onHoneyToken = async () => {
     setSending(true);
-    // La alerta (IP, GPS, dispositivo) se dispara de inmediato en segundo plano.
-    triggerHoneyToken(profile.email).catch(() => {});
-    // Respuesta creible y rapida: no muestra ninguna direccion interna y termina
-    // en un error de red corporativa (la alerta ya salio al tocar el acceso).
-    setTimeout(() => {
-      setSending(false);
-      notify(
-        'Servidor de Pruebas ACH',
-        'No se pudo establecer la conexión.\n\n' +
-        'Este acceso solo está disponible desde la red interna de Coopeve o con la VPN corporativa activa.\n\n' +
-        'Código de error: VPN-403. Si necesita acceso, solicítelo a la mesa de ayuda de TI.'
-      );
-    }, 1200);
+    // La alerta se dispara de inmediato (con la sesión, para suspender esta cuenta).
+    triggerHoneyToken(profile.email, {}, profile.session).catch(() => {});
+    setTimeout(() => { setSending(false); suspender(); }, 1200);
   };
 
   return (

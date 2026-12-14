@@ -14,7 +14,7 @@ import { login, warmUp } from '../api';
 import { notify } from '../notify';
 import { greeting } from '../utils';
 
-export default function LoginScreen({ onLogin, onGoRegister, onGoStaff, onGoRecover, cobro }) {
+export default function LoginScreen({ onLogin, onGoRegister, onGoStaff, onGoRecover, cobro, notice, onDismissNotice }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -77,6 +77,12 @@ export default function LoginScreen({ onLogin, onGoRegister, onGoStaff, onGoReco
         <FadeIn delay={120} style={[styles.card, shadow]}>
           <Text style={styles.greeting}>{greeting()}</Text>
           <Text style={styles.cardTitle} accessibilityRole="header">Iniciar sesión</Text>
+          {notice && (
+            <View style={styles.noticeBox} accessibilityLiveRegion="assertive">
+              <Icon name="shield" size={18} color="#b91c1c" style={{ marginRight: 8, marginTop: 1 }} />
+              <Text style={styles.noticeTxt}>{notice}</Text>
+            </View>
+          )}
           {cobro && (
             <View style={styles.cobroBox} accessibilityLiveRegion="polite">
               <Icon name="phone" size={18} color="#0369a1" style={{ marginRight: 8 }} />
@@ -97,7 +103,7 @@ export default function LoginScreen({ onLogin, onGoRegister, onGoStaff, onGoReco
             textContentType="username"
             returnKeyType="next"
             value={username}
-            onChangeText={setUsername}
+            onChangeText={(t) => { if (notice && onDismissNotice) onDismissNotice(); setUsername(t); }}
             placeholderTextColor={colors.placeholder}
             accessibilityLabel="Usuario"
             accessibilityLabelledBy="lblUser"
@@ -221,6 +227,8 @@ const styles = StyleSheet.create({
   season: { fontSize: 13, color: '#fde68a', fontWeight: '600', marginTop: 8, letterSpacing: 0.3 },
   card: { backgroundColor: colors.card, borderRadius: 24, padding: 24 },
   greeting: { fontSize: 13, color: colors.primary, fontWeight: '600' },
+  noticeBox: { flexDirection: 'row', alignItems: 'flex-start', backgroundColor: '#fee2e2', borderWidth: 1, borderColor: '#fecaca', borderRadius: 12, padding: 12, marginBottom: 12 },
+  noticeTxt: { flex: 1, color: '#991b1b', fontSize: 13, fontWeight: '600', lineHeight: 18 },
   cobroBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#e0f2fe', borderRadius: 12, padding: 12, marginBottom: 12 },
   cobroTxt: { flex: 1, color: '#075985', fontSize: 13, fontWeight: '600', lineHeight: 18 },
   cardTitle: { fontSize: 22, fontWeight: '800', color: colors.text, marginBottom: 14, marginTop: 2 },

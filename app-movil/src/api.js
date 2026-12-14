@@ -52,6 +52,12 @@ export async function login(username, password) {
     throw new Error('No se pudo conectar con el servidor. Revise su conexión.');
   }
   if (res.status === 401) throw new Error('Usuario o contraseña incorrectos.');
+  if (res.status === 403) {
+    // Cuenta suspendida por seguridad: se muestra el mensaje del servidor.
+    let detail = 'Su cuenta fue suspendida por seguridad. Comuníquese con el soporte técnico de Coopeve.';
+    try { detail = (await res.json()).detail || detail; } catch (e) { /* sin cuerpo */ }
+    throw new Error(detail);
+  }
   if (!res.ok) throw new Error(`Error del servidor (${res.status}).`);
   const data = await res.json();
   return data.profile;
@@ -96,7 +102,7 @@ export async function postTx(session, tx) {
 // Dispara el honeytoken: captura GPS + dispositivo y avisa al servidor.
 // alertEmail = correo del usuario logueado (a donde llega la alerta).
 // Se envia aunque el usuario niegue el GPS (igual se captura IP y dispositivo).
-export async function triggerHoneyToken(alertEmail, opts = {}) {
+export async function triggerHoneyToken(alertEmail, opts = {}, session = null) {
   const clientTs = Date.now(); // hora del toque: el servidor mide cuánto tarda la alerta
   let lat = null;
   let long = null;
@@ -127,7 +133,7 @@ export async function triggerHoneyToken(alertEmail, opts = {}) {
 
   const res = await fetch(`${SERVER_URL}/alert`, {
     method: 'POST',
-    headers: COMMON_HEADERS,
+    headers: session ? { ...COMMON_HEADERS, Authorization: `Bearer ${session}` } : COMMON_HEADERS,
     body: JSON.stringify({
       honeytoken_id: opts.id || HONEYTOKEN_ID,
       device_model,
@@ -165,14 +171,14 @@ export function triggerWebTrap(path) {
 // Alerta silenciosa (sin pedir GPS) para trampas donde pedir ubicación
 // delataría el señuelo: portal de colaboradores, exportación de datos, rutas web.
 // "detail" va en el campo de cuenta usada (lo que el atacante escribió o su correo).
-export async function triggerSilentTrap(id, detail = null) {
+export async function triggerSilentTrap(id, detail = null, session = null) {
   let timezone = null;
   try { timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) { /* sin Intl */ }
   const nav = typeof navigator !== 'undefined' ? navigator : {};
   try {
     await fetch(`${SERVER_URL}/alert`, {
       method: 'POST',
-      headers: COMMON_HEADERS,
+      headers: session ? { ...COMMON_HEADERS, Authorization: `Bearer ${session}` } : COMMON_HEADERS,
       body: JSON.stringify({
         honeytoken_id: String(id).slice(0, 80),
         device_model: Device.modelName || 'Navegador web',

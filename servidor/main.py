@@ -149,6 +149,16 @@ class User(Base):
     session_hash = Column(String)   # sha256 del token de sesion (para guardar pagos)
 
 
+class BlockedAccount(Base):
+    """Cuenta suspendida por activar un honeytoken. Se reactiva desde la consola."""
+    __tablename__ = "blocked_accounts"
+    username = Column(String, primary_key=True)
+    email = Column(String)
+    reason = Column(String)       # grupo del senuelo que la bloqueo
+    token = Column(String)        # honeytoken_id exacto
+    at = Column(DateTime)
+
+
 class Setting(Base):
     """Ajustes del panel que deben sobrevivir reinicios (p. ej. trampas apagadas)."""
     __tablename__ = "settings"
@@ -1264,6 +1274,65 @@ def _notify_user(user_id: int, title: str, text: str, rows: list = None, request
     return notice
 
 
+# Trampas que, activadas por un usuario con sesion, suspenden su cuenta.
+LOCKING_TRAPS = ("Acceso_Servidor_ACH", "Exportacion_Masiva")
+ACCOUNT_BLOCKED_MSG = ("Su cuenta fue suspendida por seguridad tras detectar una "
+                       "actividad no autorizada. Comuníquese con el soporte técnico de "
+                       + BANK_NAME + " para reactivarla.")
+
+
+def is_blocked(username: str) -> bool:
+    if not username:
+        return False
+    db = SessionLocal()
+    try:
+        return db.get(BlockedAccount, username.lower()) is not None
+    finally:
+        db.close()
+
+
+def block_account_by_token(token: str):
+    """Suspende la cuenta cuya sesion activo un honeytoken: cierra su sesion y la marca."""
+    h = hashlib.sha256(token.encode()).hexdigest()
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.session_hash == h).first()
+        if not user:
+            return None
+        user.session_hash = None
+        db.commit()
+        return user.id, user.username, user.email
+    finally:
+        db.close()
+
+
+def mark_blocked(username: str, email: str, honeytoken: str):
+    db = SessionLocal()
+    try:
+        row = db.get(BlockedAccount, username.lower()) or BlockedAccount(username=username.lower())
+        row.email = email
+        row.reason = _decoy_group(honeytoken)
+        row.token = honeytoken
+        row.at = datetime.datetime.utcnow()
+        db.merge(row)
+        db.commit()
+    finally:
+        db.close()
+
+
+def unblock_account(username: str) -> bool:
+    db = SessionLocal()
+    try:
+        row = db.get(BlockedAccount, (username or "").lower())
+        if not row:
+            return False
+        db.delete(row)
+        db.commit()
+        return True
+    finally:
+        db.close()
+
+
 def _email_taken(db, email: str, except_id: Optional[int] = None) -> bool:
     """True si el correo ya pertenece a otra cuenta (sin distinguir mayusculas)."""
     e = (email or "").strip().lower()
@@ -1343,6 +1412,8 @@ async def login(creds: LoginData, request: Request, background_tasks: Background
     finally:
         db.close()
     if user and check_password(creds.password, user.password):
+        if is_blocked(username):
+            raise HTTPException(status_code=403, detail=ACCOUNT_BLOCKED_MSG)
         _notify_user(user.id, "Nuevo inicio de sesión", "Se inició sesión en su Banca en Línea.",
                      request=request, with_place=True)
         db = SessionLocal()
@@ -1698,6 +1769,17 @@ async def trigger_alert(alert: AlertData, request: Request, background_tasks: Ba
     received_at = time.time()
     public_ip = client_ip(request)
     ref = secrets.token_hex(8)
+    # Si un usuario con sesion activa una trampa de la app, se suspende su cuenta.
+    locked = False
+    if alert.honeytoken_id.startswith(LOCKING_TRAPS):
+        auth = request.headers.get("authorization", "")
+        tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if tok:
+            quien = block_account_by_token(tok)
+            if quien:
+                _uid, uname, uemail = quien
+                mark_blocked(uname, uemail, alert.honeytoken_id)
+                locked = True
     # Las pruebas controladas del modo jurado no se limitan por IP (se repiten en la demo).
     is_test = alert.honeytoken_id.startswith(PRUEBA_PREFIX)
     if is_test or allow_alert(public_ip, alert.honeytoken_id):
@@ -1708,6 +1790,8 @@ async def trigger_alert(alert: AlertData, request: Request, background_tasks: Ba
         print(f"[Alerta] Descartada por limite: {public_ip} / {alert.honeytoken_id}")
     # Respuesta neutra: no debe delatar al atacante que tocó una trampa.
     resp = {"status": "ok"}
+    if locked:
+        resp["locked"] = True
     if is_test:
         resp["ref"] = ref
     return resp
@@ -2714,6 +2798,15 @@ def _live_stats():
     }
 
 
+@app.post("/panel/accounts/{username}/unblock", include_in_schema=False)
+async def panel_unblock(username: str, _: None = Depends(_panel_auth)):
+    ok = unblock_account(username)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Esa cuenta no está suspendida.")
+    print(f"[Cuentas] Reactivada desde el panel: {username}")
+    return {"status": "ok"}
+
+
 @app.get("/panel/live.json", include_in_schema=False)
 async def panel_live(_: None = Depends(_panel_auth)):
     return JSONResponse(_live_stats(), headers={"Cache-Control": "no-store"})
@@ -2725,6 +2818,7 @@ async def panel(_: None = Depends(_panel_auth)):
     try:
         rows = db.query(AlertRecord).order_by(AlertRecord.id.desc()).limit(200).all()
         total = db.query(AlertRecord).count()
+        bloqueadas = db.query(BlockedAccount).order_by(BlockedAccount.at.desc()).all()
         from sqlalchemy import func
         por_token = dict(db.query(AlertRecord.honeytoken_id, func.count(AlertRecord.id)).group_by(AlertRecord.honeytoken_id).all())
         stats = db.query(AlertRecord.timestamp, AlertRecord.honeytoken_id, AlertRecord.total_secs,
@@ -2827,6 +2921,18 @@ async def panel(_: None = Depends(_panel_auth)):
                        "ip": r.ip_address or "", "lugar": ", ".join(x for x in (r.geo_city, r.geo_country) if x),
                        "f": (r.timestamp - datetime.timedelta(hours=5)).strftime("%d/%m %H:%M") if r.timestamp else ""})
     puntos_json = json.dumps(puntos, ensure_ascii=False).replace("<", "\\u003c")
+    if bloqueadas:
+        filas_bloq = "".join(
+            f"<tr><td><b>{html.escape(b.username)}</b></td><td>{html.escape(b.email or '—')}</td>"
+            f"<td>{html.escape(b.reason or '—')}<br><span class='mono muted'>{html.escape(b.token or '')}</span></td>"
+            f"<td style='white-space:nowrap'>{(b.at - datetime.timedelta(hours=5)).strftime('%d/%m/%Y %H:%M') if b.at else '—'}</td>"
+            f"<td><button type='button' class='btn' onclick=\"reactivar('{html.escape(b.username)}')\">{_svg('refresh')}Reactivar</button></td></tr>"
+            for b in bloqueadas)
+        bloq_html = (f"<div class='card tw'><table><tr><th>Usuario</th><th>Correo</th><th>Motivo</th>"
+                     f"<th>Suspendida</th><th>Acción</th></tr>{filas_bloq}</table></div>")
+    else:
+        bloq_html = ("<div class='card' style='padding:20px;color:#64748b'>Ninguna cuenta suspendida. "
+                     "Si un cliente activa un señuelo dentro de la app, aparecerá aquí para reactivarla.</div>")
     kpi = lambda ic, tone, label, val, sub="": (
         f"<div class='kpi'><span class='ico t-{tone}'>{_svg(ic)}</span><div><div class='kl'>{label}</div>"
         f"<div class='kv'>{val}</div>{f'<div class=ks>{sub}</div>' if sub else ''}</div></div>")
@@ -2935,6 +3041,7 @@ button.map{{display:inline-flex;align-items:center;gap:4px;background:none;borde
 <div class="card chart"><h3>Activaciones por tipo de señuelo</h3>{chart_grupo}</div>
 <div class="card chart"><h3>Tiempo de respuesta (últimas 20 alertas, meta &lt; 5 s)</h3>{chart_tiempo}</div></div>
 <h2>{_svg('shield')}Señuelos desplegados</h2><div class="decoys">{decoy_html}</div>
+<h2>{_svg('lock')}Cuentas suspendidas por seguridad</h2>{bloq_html}
 <h2>{_svg('activity')}Registro de eventos</h2>
 <div class="card tw"><table><tr><th>#</th><th>Fecha</th><th>Severidad</th><th>Señuelo</th><th>Canal</th><th>IP de origen</th><th>Ubicación</th>
 <th>Huella del cliente</th><th>Dispositivo</th><th>GPS</th><th>Telegram</th><th>Correo</th><th>Tiempo</th></tr>{body}</table></div>
@@ -3011,6 +3118,11 @@ button.map{{display:inline-flex;align-items:center;gap:4px;background:none;borde
     return fetch(url, {{method: 'POST', credentials: 'same-origin', headers: {{'content-type': 'application/json'}}, body: JSON.stringify(body || {{}})}})
       .then(function(r){{ return r.json().then(function(j){{ if (!r.ok) throw new Error(j.detail || ('Error ' + r.status)); return j; }}); }});
   }}
+  window.reactivar = function(u){{
+    if (!confirm('¿Reactivar la cuenta "' + u + '"? El cliente podrá iniciar sesión de nuevo.')) return;
+    post('/panel/accounts/' + encodeURIComponent(u) + '/unblock').then(function(){{ panelNav(); location.reload(); }})
+      .catch(function(e){{ alert(e.message); }});
+  }};
   window.toggleTrap = function(k){{
     var card = document.getElementById('trap-' + k), sw = card.querySelector('.sw'), box = card.querySelector('.otp');
     if (!sw.classList.contains('on')) {{
