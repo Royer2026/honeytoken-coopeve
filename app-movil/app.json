@@ -33,9 +33,6 @@
       "backgroundColor": "#dfe9e3",
       "lang": "es"
     },
-    "experiments": {
-      "baseUrl": "/honeytoken-coopeve"
-    },
     "plugins": [
       "expo-asset",
       [
