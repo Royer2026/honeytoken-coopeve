@@ -124,6 +124,22 @@ export function applyTxLocal(profile, tx) {
   return p;
 }
 
+// Aplica una recarga de saldo (ingreso) al perfil en el teléfono. Suma al saldo
+// y registra el movimiento, igual que el servidor. dep = { amount, account?, desc? }.
+export function applyDepositLocal(profile, dep) {
+  const p = JSON.parse(JSON.stringify(profile));
+  const amount = Math.round(dep.amount * 100) / 100;
+  const acc = p.accounts.find((a) => a.id === (dep.account || 'acc_ahorro')) || p.accounts[0];
+  acc.balance = Math.round((acc.balance + amount) * 100) / 100;
+  const now = new Date(Date.now() - 5 * 3600 * 1000); // hora de Panamá
+  const id = Math.max(0, ...p.movements.map((m) => m.id || 0)) + 1;
+  p.movements = [{
+    id, desc: dep.desc || 'Recarga de saldo', date: now.toISOString().slice(0, 10),
+    amount, currency: 'PAB', category: 'Ingreso', account: acc.id,
+  }, ...p.movements];
+  return p;
+}
+
 // Límites de Pago Móvil (iguales a los del servidor).
 export const PAGO_MOVIL_MAX_TX = 500;
 export const PAGO_MOVIL_DAILY = 500;

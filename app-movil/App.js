@@ -29,8 +29,9 @@ import PayScreen from './src/screens/PayScreen';
 import PromoScreen from './src/screens/PromoScreen';
 import LimitsScreen from './src/screens/LimitsScreen';
 import DebtScreen from './src/screens/DebtScreen';
-import { applyTxLocal } from './src/bankData';
-import { postTx } from './src/api';
+import RecargarScreen from './src/screens/RecargarScreen';
+import { applyTxLocal, applyDepositLocal } from './src/bankData';
+import { postTx, postDeposit } from './src/api';
 import ProfileScreen from './src/screens/ProfileScreen';
 import HelpScreen from './src/screens/HelpScreen';
 import ChatScreen from './src/screens/ChatScreen';
@@ -104,6 +105,20 @@ export default function App() {
       return true;
     } catch (e) {
       notify('Pago no guardado', `${e.message} El saldo puede no coincidir al volver a entrar.`);
+      return false;
+    }
+  };
+  // Recarga de saldo (simulación): suma al saldo y lo guarda en el servidor.
+  const onDeposit = async (dep) => {
+    const before = profileRef.current;
+    setProfile(applyDepositLocal(before, dep));
+    if (!before.session) return true;
+    try {
+      const saved = await postDeposit(before.session, dep);
+      if (saved) setProfile(saved);
+      return true;
+    } catch (e) {
+      notify('Recarga no guardada', `${e.message} El saldo puede no coincidir al volver a entrar.`);
       return false;
     }
   };
@@ -221,7 +236,7 @@ export default function App() {
 
   const renderScreen = () => {
     const p = current.params || {};
-    const common = { profile, goBack, navigate, onTx, onProfile: setProfile };
+    const common = { profile, goBack, navigate, onTx, onDeposit, onProfile: setProfile };
     // En las pestañas se muestra "Volver" solo si se llegó desde otra pantalla.
     const tabBack = stack.length > 1 ? goBack : undefined;
     switch (current.name) {
@@ -235,6 +250,7 @@ export default function App() {
       case 'pay': return <PayScreen {...common} />;
       case 'promo': return <PromoScreen {...common} kind={p.kind} />;
       case 'limits': return <LimitsScreen {...common} cardId={p.cardId} />;
+      case 'recargar': return <RecargarScreen {...common} />;
       case 'profile': return <ProfileScreen {...common} />;
       case 'help': return <HelpScreen {...common} />;
       case 'chat': return <ChatScreen {...common} />;

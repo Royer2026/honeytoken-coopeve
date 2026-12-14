@@ -1446,6 +1446,16 @@ class TxData(BaseModel):
     debt_id: Optional[str] = Field(default=None, max_length=40)   # prestamo o tarjeta que se abona
 
 
+class DepositData(BaseModel):
+    # Recarga de saldo (simulacion de demostracion): acredita una cuenta.
+    amount: float = Field(gt=0, le=10000)
+    account: Optional[str] = Field(default=None, max_length=40)   # cuenta destino
+    source: Optional[str] = Field(default=None, max_length=60)    # origen declarado (otro banco, tarjeta, etc.)
+    desc: Optional[str] = Field(default=None, max_length=120)
+
+
+DEPOSIT_MAX = 10000.0        # maximo por recarga (simulacion)
+
 PAGO_MOVIL_MAX_TX = 500.0    # maximo por envio
 PAGO_MOVIL_DAILY = 500.0     # maximo acumulado por dia (hora de Panama)
 
@@ -1530,6 +1540,59 @@ async def transaction(tx: TxData, request: Request):
         db.close()
     _mail_notice(email, name, titulo, detalle,
                  [("Monto", f"B/.{round(tx.amount, 2):,.2f}"), ("Detalle", tx.desc.strip()[:120])], request)
+    profile["session"] = token
+    return {"status": "success", "profile": profile}
+
+
+def apply_deposit(data: dict, dep: DepositData) -> dict:
+    """Acredita una recarga de saldo al perfil (simulacion). Lanza HTTPException si no se puede."""
+    amount = round(dep.amount, 2)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="El monto debe ser mayor que cero.")
+    if amount > DEPOSIT_MAX:
+        raise HTTPException(status_code=400, detail=f"El maximo por recarga es B/.{DEPOSIT_MAX:,.2f}.")
+    accounts = data.get("accounts", [])
+    acc = next((a for a in accounts if a["id"] == (dep.account or "acc_ahorro")), None) or (accounts[0] if accounts else None)
+    if not acc or acc.get("currency", "PAB") != "PAB":
+        raise HTTPException(status_code=400, detail="Cuenta destino invalida.")
+    if acc.get("restricted"):
+        raise HTTPException(status_code=400, detail="No se puede recargar en esta cuenta.")
+    acc["balance"] = round(acc["balance"] + amount, 2)
+    hoy = (datetime.datetime.utcnow() - datetime.timedelta(hours=5)).date().isoformat()
+    desc = (dep.desc or "").strip()[:120] or "Recarga de saldo"
+    movs = data.setdefault("movements", [])
+    movs.append({"id": max([m.get("id", 0) for m in movs] + [0]) + 1, "desc": desc,
+                 "date": hoy, "amount": amount, "currency": "PAB", "category": "Ingreso",
+                 "account": acc["id"]})
+    return data
+
+
+@app.post("/recargar")
+async def recargar(dep: DepositData, request: Request):
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="Sesion requerida.")
+    h = hashlib.sha256(token.encode()).hexdigest()
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.session_hash == h).first()
+        if not user:
+            raise HTTPException(status_code=401, detail="Sesion vencida.")
+        data = json.loads(user.profile_json) if user.profile_json else generate_profile()
+        data = apply_deposit(data, dep)
+        titulo = "Recarga de saldo"
+        origen = (dep.source or "").strip()[:60]
+        detalle = f"Se acreditaron B/.{round(dep.amount, 2):,.2f} a su cuenta" + (f" desde {origen}." if origen else ".")
+        _push_notice(data, titulo, detalle)
+        user.profile_json = json.dumps(data, ensure_ascii=False)
+        db.commit()
+        profile = build_profile(user.full_name, user.email, data)
+        email, name = user.email, user.full_name
+    finally:
+        db.close()
+    _mail_notice(email, name, titulo, detalle,
+                 [("Monto", f"B/.{round(dep.amount, 2):,.2f}"), ("Origen", origen or "Recarga")], request)
     profile["session"] = token
     return {"status": "success", "profile": profile}
 

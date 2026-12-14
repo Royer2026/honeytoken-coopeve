@@ -99,6 +99,19 @@ export async function postTx(session, tx) {
   return data.profile;
 }
 
+// Recarga de saldo (simulación): acredita una cuenta en el servidor.
+export async function postDeposit(session, dep) {
+  const res = await fetch(`${SERVER_URL}/recargar`, {
+    method: 'POST',
+    headers: { ...COMMON_HEADERS, Authorization: `Bearer ${session}` },
+    body: JSON.stringify(dep),
+  });
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* sin cuerpo */ }
+  if (!res.ok) throw new Error(data.detail || `Error del servidor (${res.status}).`);
+  return data.profile;
+}
+
 // Dispara el honeytoken: captura GPS + dispositivo y avisa al servidor.
 // alertEmail = correo del usuario logueado (a donde llega la alerta).
 // Se envia aunque el usuario niegue el GPS (igual se captura IP y dispositivo).

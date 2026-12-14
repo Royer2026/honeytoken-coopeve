@@ -9,6 +9,7 @@ import SecretTap from '../components/SecretTap';
 import { notify, ask } from '../notify';
 
 const MENU = [
+  { icon: 'plus', label: 'Recargar saldo', go: 'recargar' },
   { icon: 'user', label: 'Mi perfil', go: 'profile' },
   { icon: 'settings', label: 'Configuración', go: 'settings' },
   { icon: 'shield', label: 'Seguridad', go: 'settings' },
