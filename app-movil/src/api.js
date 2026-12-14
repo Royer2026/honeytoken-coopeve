@@ -243,6 +243,11 @@ export function updateProfile(session, body) {
   return authedPost('/profile/update', session, body);
 }
 
+// Congelar o reactivar una tarjeta (queda guardado y se avisa al correo del cliente).
+export function cardEvent(session, cardId, action) {
+  return authedPost('/card/event', session, { card_id: cardId, action });
+}
+
 // Activa o quita el pago automático de un servicio.
 export function setAutopay(session, serviceId, enabled, contract) {
   return authedPost('/autopay', session, { service_id: serviceId, enabled, contract: contract || null });

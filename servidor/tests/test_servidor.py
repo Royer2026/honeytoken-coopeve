@@ -540,6 +540,40 @@ def _():
     assert "Hola, soy su asesor" in b and "Cliente Prueba" in b
 
 
+@prueba("Perfil", "Avisos de seguridad llegan al correo del cliente y a la campana")
+def _():
+    import time as _t
+    enviados = []
+    main._send_email, antes = (lambda to, asunto, cuerpo: enviados.append((to, asunto)) or "ok (prueba)"), main._send_email
+    esperar = lambda n: [_t.sleep(0.05) for _ in range(60) if len(enviados) < n]
+    try:
+        _registrar("avisos1")
+        s, b, _h = call("POST", "/login", {"username": "avisos1", "password": "Segura#2026"})
+        p = json.loads(b)["profile"]
+        assert p["notices"][0]["title"] == "Nuevo inicio de sesión", "el login no quedo en la campana"
+        esperar(1)
+        assert ("avisos1@example.com", "[Coopeve] Nuevo inicio de sesión") in enviados, f"correos: {enviados}"
+        auth = {"authorization": "Bearer " + p["session"]}
+        s, b, _h = call("POST", "/tx", {"amount": 12.5, "desc": "Pago Móvil a Ana", "category": "Pago Móvil"}, headers=auth)
+        assert json.loads(b)["profile"]["notices"][0]["title"] == "Pago Móvil enviado"
+        s, b, _h = call("POST", "/card/event", {"card_id": "card_1", "action": "freeze"}, headers=auth)
+        assert s == 200 and json.loads(b)["profile"]["notices"][0]["title"] == "Tarjeta congelada"
+        assert "card_1" in json.loads(b)["profile"]["frozen_cards"]
+        enviados.clear()
+        s, b, _h = call("POST", "/profile/update", {"password": "Segura#2026", "email": "nuevo.avisos1@example.com"}, headers=auth)
+        assert s == 200
+        esperar(2)
+        destinos = {to for to, _a in enviados}
+        assert {"avisos1@example.com", "nuevo.avisos1@example.com"} <= destinos, "debe avisar al correo viejo y al nuevo"
+        enviados.clear()
+        ip = nueva_ip()
+        call("POST", "/alert", dict(ALERTA, alert_email="nuevo.avisos1@example.com"), ip=ip)
+        esperar_alerta(ip, "Acceso_Servidor_ACH")
+        assert all(to != "nuevo.avisos1@example.com" for to, _a in enviados), "una trampa no debe avisar a la cuenta"
+    finally:
+        main._send_email = antes
+
+
 @prueba("Panel", "Apagar una trampa exige código al correo; apagada no alerta; encender es directo")
 def _():
     main.ALERT_EMAIL_TO, antes = "seguridad@example.com", main.ALERT_EMAIL_TO

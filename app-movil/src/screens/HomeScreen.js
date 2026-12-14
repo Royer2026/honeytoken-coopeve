@@ -53,6 +53,19 @@ function markBellSeen(profile) {
   } catch (e) { /* sin almacenamiento */ }
 }
 
+// Avisos de seguridad de la cuenta (vienen del servidor): se recuerda el último leído.
+function noticeKey(profile) { return 'coopeve_avisos_id_' + (profile.email || 'cliente'); }
+function seenNoticeId(profile) {
+  const k = noticeKey(profile);
+  if (_bellSeen[k]) return _bellSeen[k];
+  try { return Number(window.localStorage?.getItem(k)) || 0; } catch (e) { return 0; }
+}
+function markNoticesSeen(profile, id) {
+  const k = noticeKey(profile);
+  _bellSeen[k] = id;
+  try { window.localStorage?.setItem(k, String(id)); } catch (e) { /* sin almacenamiento */ }
+}
+
 function shortDate(iso) {
   if (!iso) return '';
   const [, m, d] = iso.split('-');
@@ -71,7 +84,11 @@ export default function HomeScreen({ profile, navigate }) {
     const id = setInterval(check, 20000);
     return () => { alive = false; clearInterval(id); };
   }, []);
-  const hasNews = !bellSeen || chatUnread.length > 0;
+  const notices = profile.notices || [];
+  const [noticeSeen, setNoticeSeen] = useState(() => seenNoticeId(profile));
+  const newNotices = notices.filter((n) => n.id > noticeSeen);
+  const usesNotices = !!profile.session; // cuentas reales: avisos del servidor
+  const hasNews = (usesNotices ? newNotices.length > 0 : !bellSeen) || chatUnread.length > 0;
   const christmas = isChristmas();
 
   // Deslizar hacia abajo para actualizar (simulado: los datos ya estan al dia).
@@ -125,6 +142,16 @@ export default function HomeScreen({ profile, navigate }) {
                   [{ text: 'Cerrar', style: 'cancel' }, { text: 'Abrir chat', onPress: () => navigate('chat') }]);
                 markSeen(profile, chatUnread[chatUnread.length - 1].id);
                 setChatUnread([]);
+              } else if (usesNotices) {
+                const list = (newNotices.length ? newNotices : notices).slice(0, 4);
+                notify(
+                  newNotices.length ? `Notificaciones (${newNotices.length} nuevas)` : 'Notificaciones',
+                  list.length
+                    ? list.map((n) => `• ${n.title} · ${n.ts}\n${n.text}`).join('\n\n')
+                      + '\n\nTambién se los enviamos a su correo registrado.'
+                    : 'No tiene avisos nuevos. Le avisaremos aquí y en su correo registrado.',
+                );
+                if (notices.length) { markNoticesSeen(profile, notices[0].id); setNoticeSeen(notices[0].id); }
               } else {
                 notify(
                   'Notificaciones',

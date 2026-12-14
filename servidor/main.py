@@ -1188,6 +1188,82 @@ def check_password(pw: str, stored: str) -> bool:
     return bool(stored) and secrets.compare_digest(stored, pw or "")
 
 
+# ---------------------------------------------------------------------------
+# Avisos de seguridad de la cuenta: van al correo del CLIENTE y a la campana de la app.
+# (Las alertas de las trampas NO: esas van solo al equipo de seguridad.)
+# ---------------------------------------------------------------------------
+def _ahora_pa() -> datetime.datetime:
+    return datetime.datetime.utcnow() - datetime.timedelta(hours=5)
+
+
+def _push_notice(data: dict, title: str, text: str) -> dict:
+    """Agrega un aviso a la campana del perfil (se guardan los 20 mas recientes)."""
+    n = data.setdefault("notices", [])
+    nid = max([x.get("id", 0) for x in n] + [0]) + 1
+    n.insert(0, {"id": nid, "ts": _ahora_pa().strftime("%d/%m/%Y %H:%M"), "title": title, "text": text})
+    del n[20:]
+    return n[0]
+
+
+def _mail_notice(to: str, name: str, title: str, text: str, rows: list = None,
+                 request: Request = None, with_place: bool = False):
+    """Envia el aviso por correo en segundo plano (no demora la respuesta)."""
+    if not to or "@" not in to:
+        return
+    ip = client_ip(request) if request else None
+    ua = request.headers.get("user-agent") if request else None
+    rows = list(rows or [])
+
+    def run():
+        filas = [("Fecha y hora", _ahora_pa().strftime("%d/%m/%Y %H:%M") + " (Panamá)")] + rows
+        if ua:
+            filas.append(("Dispositivo", classify_client(ua)))
+        if with_place and ip:
+            g = geo_lookup(ip)
+            lugar = ", ".join(x for x in (g.get("city"), g.get("country")) if x)
+            if lugar:
+                filas.append(("Ubicación aproximada", lugar))
+        tabla = "".join(f'<tr><td style="padding:6px 0;color:#64748b">{html.escape(str(k))}</td>'
+                        f'<td style="padding:6px 0;text-align:right;font-weight:bold">{html.escape(str(v))}</td></tr>'
+                        for k, v in filas)
+        cuerpo = f"""
+        <div style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
+          <div style="background:#0e7a3a;color:#fff;padding:18px 22px"><b style="font-size:18px">{html.escape(BANK_NAME)}</b> &middot; Aviso de seguridad</div>
+          <div style="padding:22px;color:#0f172a">
+            <p>Hola, {html.escape((name or 'cliente').split()[0])}:</p>
+            <p style="font-size:16px"><b>{html.escape(title)}</b><br>{html.escape(text)}</p>
+            <table style="width:100%;font-size:14px;border-collapse:collapse">{tabla}</table>
+            <p style="background:#fef3c7;border-radius:8px;padding:12px;font-size:13px;color:#92400e;margin-top:18px">
+            <b>¿No fue usted?</b> Llame de inmediato al *2667 o congele su tarjeta desde la app.
+            {html.escape(BANK_NAME)} nunca le pedirá su contraseña ni códigos por teléfono o correo.</p>
+          </div>
+        </div>"""
+        _send_email(to, f"[{BANK_NAME}] {title}", cuerpo)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _notify_user(user_id: int, title: str, text: str, rows: list = None, request: Request = None,
+                 with_place: bool = False, extra_to: str = None) -> Optional[dict]:
+    """Guarda el aviso en la campana del usuario y le envia el correo. Devuelve el aviso."""
+    db = SessionLocal()
+    try:
+        user = db.get(User, user_id)
+        if not user:
+            return None
+        data = json.loads(user.profile_json) if user.profile_json else generate_profile()
+        notice = _push_notice(data, title, text)
+        user.profile_json = json.dumps(data, ensure_ascii=False)
+        db.commit()
+        email, name = user.email, user.full_name
+    finally:
+        db.close()
+    _mail_notice(email, name, title, text, rows, request, with_place)
+    if extra_to and extra_to.lower() != (email or "").lower():
+        _mail_notice(extra_to, name, title, text, rows, request, with_place)
+    return notice
+
+
 def _email_taken(db, email: str, except_id: Optional[int] = None) -> bool:
     """True si el correo ya pertenece a otra cuenta (sin distinguir mayusculas)."""
     e = (email or "").strip().lower()
@@ -1267,6 +1343,13 @@ async def login(creds: LoginData, request: Request, background_tasks: Background
     finally:
         db.close()
     if user and check_password(creds.password, user.password):
+        _notify_user(user.id, "Nuevo inicio de sesión", "Se inició sesión en su Banca en Línea.",
+                     request=request, with_place=True)
+        db = SessionLocal()
+        try:
+            user = db.get(User, user.id)
+        finally:
+            db.close()
         profile = build_profile(user.full_name, user.email, user_profile_data(user))
         profile["session"] = _new_session(user.id)
         return {"status": "success", "profile": profile}
@@ -1356,11 +1439,19 @@ async def transaction(tx: TxData, request: Request):
             raise HTTPException(status_code=401, detail="Sesion vencida.")
         data = json.loads(user.profile_json) if user.profile_json else generate_profile()
         data = apply_tx(data, tx)
+        cat = tx.category.strip()
+        titulo = {"Pago Móvil": "Pago Móvil enviado", "Transferencia": "Transferencia realizada"}.get(
+            cat, "Pago realizado")
+        detalle = f"{tx.desc.strip()[:120]} por B/.{round(tx.amount, 2):,.2f}."
+        _push_notice(data, titulo, detalle)
         user.profile_json = json.dumps(data, ensure_ascii=False)
         db.commit()
         profile = build_profile(user.full_name, user.email, data)
+        email, name = user.email, user.full_name
     finally:
         db.close()
+    _mail_notice(email, name, titulo, detalle,
+                 [("Monto", f"B/.{round(tx.amount, 2):,.2f}"), ("Detalle", tx.desc.strip()[:120])], request)
     profile["session"] = token
     return {"status": "success", "profile": profile}
 
@@ -1423,6 +1514,18 @@ async def profile_update(body: ProfileUpdate, request: Request):
         if body.security is not None and not body.password:
             raise HTTPException(status_code=403, detail="Para cambiar las preguntas confirme con su contraseña.")
         personal = data.setdefault("personal", {})
+        old_email = user.email
+        cambios = []
+        if body.full_name is not None and body.full_name.strip() != (user.full_name or ""):
+            cambios.append("nombre")
+        if body.email is not None and body.email.strip().lower() != (user.email or "").lower():
+            cambios.append("correo electrónico")
+        if body.phone is not None and re.sub(r"\D", "", body.phone) != personal.get("phone", ""):
+            cambios.append("celular")
+        if body.address is not None and body.address.strip() != personal.get("address", ""):
+            cambios.append("dirección")
+        if body.security is not None:
+            cambios.append("preguntas de seguridad")
         if body.full_name is not None:
             if len(body.full_name.strip()) < 3:
                 raise HTTPException(status_code=400, detail="Escriba su nombre completo.")
@@ -1442,11 +1545,20 @@ async def profile_update(body: ProfileUpdate, request: Request):
             personal["address"] = body.address.strip()
         if body.security is not None:
             data["security_qa"] = _security_qa(body.security)
+        if cambios:
+            texto = "Se modificaron sus datos: " + ", ".join(cambios) + "."
+            _push_notice(data, "Datos de la cuenta modificados", texto)
         user.profile_json = json.dumps(data, ensure_ascii=False)
         db.commit()
         profile = build_profile(user.full_name, user.email, data)
+        new_email, name = user.email, user.full_name
     finally:
         db.close()
+    if cambios:
+        # Si cambio el correo, tambien se avisa al correo anterior (el dueno real debe enterarse).
+        _mail_notice(new_email, name, "Datos de la cuenta modificados", texto, request=request)
+        if (old_email or "").lower() != (new_email or "").lower():
+            _mail_notice(old_email, name, "Datos de la cuenta modificados", texto, request=request)
     profile["session"] = token
     return {"status": "success", "profile": profile}
 
@@ -1468,11 +1580,52 @@ async def autopay(body: AutopayData, request: Request):
             ap[body.service_id] = {"contract": (body.contract or "").strip(), "since": datetime.date.today().isoformat()}
         else:
             ap.pop(body.service_id, None)
+        servicio = re.sub(r"[^\w áéíóúñÁÉÍÓÚÑ+.-]", "", body.service_id)[:30]
+        titulo = "Pago automático activado" if body.enabled else "Pago automático desactivado"
+        texto = f"Servicio: {servicio}."
+        _push_notice(data, titulo, texto)
         user.profile_json = json.dumps(data, ensure_ascii=False)
         db.commit()
         profile = build_profile(user.full_name, user.email, data)
+        email, name = user.email, user.full_name
     finally:
         db.close()
+    _mail_notice(email, name, titulo, texto, request=request)
+    profile["session"] = token
+    return {"status": "success", "profile": profile}
+
+
+class CardEvent(BaseModel):
+    card_id: str = Field(max_length=30)
+    action: str = Field(pattern=r"^(freeze|unfreeze)$")
+
+
+@app.post("/card/event")
+async def card_event(body: CardEvent, request: Request):
+    db = SessionLocal()
+    try:
+        user, token = _session_user(request, db)
+        data = json.loads(user.profile_json) if user.profile_json else generate_profile()
+        card = next((c for c in data.get("cards", []) if c.get("id") == body.card_id), None)
+        if not card:
+            raise HTTPException(status_code=404, detail="Tarjeta no encontrada.")
+        frozen = data.setdefault("frozen_cards", [])
+        if body.action == "freeze" and body.card_id not in frozen:
+            frozen.append(body.card_id)
+        if body.action == "unfreeze" and body.card_id in frozen:
+            frozen.remove(body.card_id)
+        nombre = f"{card.get('name', 'Tarjeta')} •••• {card.get('number', '')[-4:]}"
+        titulo = "Tarjeta congelada" if body.action == "freeze" else "Tarjeta reactivada"
+        texto = f"{nombre}: " + ("nadie podrá usarla hasta que la reactive." if body.action == "freeze"
+                                  else "ya puede usarla de nuevo.")
+        _push_notice(data, titulo, texto)
+        user.profile_json = json.dumps(data, ensure_ascii=False)
+        db.commit()
+        profile = build_profile(user.full_name, user.email, data)
+        email, name = user.email, user.full_name
+    finally:
+        db.close()
+    _mail_notice(email, name, titulo, texto, request=request)
     profile["session"] = token
     return {"status": "success", "profile": profile}
 
@@ -1805,8 +1958,11 @@ async def recover_reset(body: RecoverReset, request: Request):
         user.password = hash_password(body.password)
         user.session_hash = None          # cierra cualquier sesion abierta
         db.commit()
+        uid = user.id
     finally:
         db.close()
+    _notify_user(uid, "Contraseña cambiada", "Su contraseña se cambió con la opción \"Olvidé mi clave\".",
+                 request=request, with_place=True)
     with _recover_lock:
         _recover_ok.pop(username, None)
     return {"status": "success"}

@@ -5,14 +5,14 @@ import Touch from '../components/Touch';
 import Icon from '../components/Icon';
 import { Blobs } from '../components/Decor';
 import { notify, toast } from '../notify';
-import { sendOtp, verifyOtp } from '../api';
+import { cardEvent, sendOtp, verifyOtp } from '../api';
 import { fullCardNumber, cardCvv } from '../bankData';
 
 const cardColor = (i) => (i % 2 === 0 ? colors.primaryDark : colors.slate);
 
-export default function CardsScreen({ profile, navigate, onBack }) {
+export default function CardsScreen({ profile, navigate, onBack, onProfile }) {
   // Estado por tarjeta: congelada y numero revelado.
-  const [frozen, setFrozen] = useState({});
+  const [frozen, setFrozen] = useState(() => Object.fromEntries((profile.frozen_cards || []).map((id) => [id, true])));
   const [revealed, setRevealed] = useState({});
 
   // Reactivar exige un código enviado al correo registrado (como las transferencias).
@@ -48,6 +48,7 @@ export default function CardsScreen({ profile, navigate, onBack }) {
       return;
     }
     setFrozen((s) => ({ ...s, [unlock.id]: false }));
+    saveCard(unlock.id, 'unfreeze');
     setUnlock(null);
     toast('Tarjeta reactivada correctamente.', 'check');
   };
@@ -55,8 +56,17 @@ export default function CardsScreen({ profile, navigate, onBack }) {
   const toggleFreeze = (id) => {
     if (frozen[id]) { requestCode(id); return; }
     setFrozen((s) => ({ ...s, [id]: true }));
+    saveCard(id, 'freeze');
     if (unlock && unlock.id === id) setUnlock(null);
     toast('Tarjeta congelada: no se aceptarán consumos.', 'snow');
+  };
+  // Guarda el estado en el servidor: queda registrado y llega un aviso al correo del cliente.
+  const saveCard = async (id, action) => {
+    if (!profile.session) return;
+    try {
+      const saved = await cardEvent(profile.session, id, action);
+      if (saved && onProfile) onProfile(saved);
+    } catch (e) { /* el cambio local ya se aplicó */ }
   };
   const toggleReveal = (id) => setRevealed((s) => ({ ...s, [id]: !s[id] }));
 
