@@ -249,6 +249,11 @@ export function updateProfile(session, body) {
   return authedPost('/profile/update', session, body);
 }
 
+// Cambio de contraseña obligatorio tras reactivar la cuenta.
+export function changePassword(session, password) {
+  return authedPost('/password/change', session, { password });
+}
+
 // Congelar o reactivar una tarjeta (queda guardado y se avisa al correo del cliente).
 export function cardEvent(session, cardId, action) {
   return authedPost('/card/event', session, { card_id: cardId, action });

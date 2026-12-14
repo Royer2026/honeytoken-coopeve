@@ -10,6 +10,7 @@ import { notify } from './src/notify';
 import LoginScreen from './src/screens/LoginScreen';
 import RegisterScreen from './src/screens/RegisterScreen';
 import RecoverScreen from './src/screens/RecoverScreen';
+import ForcePasswordScreen from './src/screens/ForcePasswordScreen';
 import StaffPortalScreen from './src/screens/StaffPortalScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import MovementsScreen from './src/screens/MovementsScreen';
@@ -201,6 +202,16 @@ export default function App() {
             onGoRecover={() => setAuthScreen('recover')}
           />
         )}
+      </WebFrame>
+    );
+  }
+
+  // Cuenta recién reactivada: debe crear una contraseña nueva antes de usar la app.
+  if (profile && profile.mustChangePassword) {
+    return (
+      <WebFrame bg={colors.primary}>
+        <StatusBar barStyle="light-content" />
+        <ForcePasswordScreen profile={profile} onDone={setProfile} onLogout={logout} />
       </WebFrame>
     );
   }

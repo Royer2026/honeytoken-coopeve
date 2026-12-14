@@ -624,6 +624,7 @@ def build_profile(full_name: str, email: str, data: dict = None) -> dict:
     qa = profile.pop("security_qa", None) or []
     profile["securityQuestions"] = [q.get("q") for q in qa if q.get("q")]
     profile["autopay"] = profile.get("autopay") or {}
+    profile["mustChangePassword"] = bool(profile.pop("must_change_pw", False))
     return profile
 
 
@@ -1327,6 +1328,12 @@ def unblock_account(username: str) -> bool:
         if not row:
             return False
         db.delete(row)
+        # Al reactivar, se obliga a crear una contrasena nueva en el proximo ingreso.
+        user = db.query(User).filter(User.username == (username or "").lower()).first()
+        if user:
+            data = json.loads(user.profile_json) if user.profile_json else generate_profile()
+            data["must_change_pw"] = True
+            user.profile_json = json.dumps(data, ensure_ascii=False)
         db.commit()
         return True
     finally:
@@ -1630,6 +1637,43 @@ async def profile_update(body: ProfileUpdate, request: Request):
         _mail_notice(new_email, name, "Datos de la cuenta modificados", texto, request=request)
         if (old_email or "").lower() != (new_email or "").lower():
             _mail_notice(old_email, name, "Datos de la cuenta modificados", texto, request=request)
+    profile["session"] = token
+    return {"status": "success", "profile": profile}
+
+
+class PasswordChange(BaseModel):
+    password: str = Field(max_length=128)
+
+
+@app.post("/password/change")
+async def password_change(body: PasswordChange, request: Request):
+    """Cambio de contrasena obligatorio tras reactivar la cuenta.
+
+    Solo funciona si hay un cambio pendiente (must_change_pw). El usuario acaba de
+    iniciar sesion, asi que no se le pide la contrasena anterior.
+    """
+    db = SessionLocal()
+    try:
+        user, token = _session_user(request, db)
+        data = json.loads(user.profile_json) if user.profile_json else generate_profile()
+        if not data.get("must_change_pw"):
+            raise HTTPException(status_code=400, detail="No hay un cambio de contraseña pendiente.")
+        faltan = password_problems(body.password)
+        if faltan:
+            raise HTTPException(status_code=400, detail="La contraseña debe tener: " + ", ".join(faltan) + ".")
+        if check_password(body.password, user.password):
+            raise HTTPException(status_code=400, detail="La nueva contraseña debe ser distinta de la anterior.")
+        user.password = hash_password(body.password)
+        data.pop("must_change_pw", None)
+        _push_notice(data, "Contraseña actualizada", "Creó una contraseña nueva al reactivar su cuenta.")
+        user.profile_json = json.dumps(data, ensure_ascii=False)
+        db.commit()
+        profile = build_profile(user.full_name, user.email, data)
+        email, name = user.email, user.full_name
+    finally:
+        db.close()
+    _mail_notice(email, name, "Contraseña actualizada",
+                 "Creó una contraseña nueva al reactivar su cuenta.", request=request)
     profile["session"] = token
     return {"status": "success", "profile": profile}
 

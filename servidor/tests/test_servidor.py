@@ -594,9 +594,22 @@ def _():
     assert call("POST", "/panel/accounts/bloqueo1/unblock")[0] == 401, "sin sesion no se reactiva"
     s, _b, _h = call("POST", "/panel/accounts/bloqueo1/unblock", headers=PANEL)
     assert s == 200 and not main.is_blocked("bloqueo1"), "no se reactivo"
-    # Reactivada: ya puede entrar
-    s, _b, _h = call("POST", "/login", {"username": "bloqueo1", "password": "Segura#2026"})
+    # Reactivada: entra, pero debe crear una contraseña nueva
+    s, b, _h = call("POST", "/login", {"username": "bloqueo1", "password": "Segura#2026"})
     assert s == 200, f"tras reactivar deberia entrar y dio {s}"
+    p2 = json.loads(b)["profile"]
+    assert p2["mustChangePassword"] is True, "deberia exigir cambio de contraseña"
+    auth2 = {"authorization": "Bearer " + p2["session"]}
+    s, _b, _h = call("POST", "/password/change", {"password": "Segura#2026"}, headers=auth2)
+    assert s == 400, "no debe aceptar la misma contraseña"
+    s, b, _h = call("POST", "/password/change", {"password": "Nueva#2099"}, headers=auth2)
+    assert s == 200 and json.loads(b)["profile"]["mustChangePassword"] is False, "no quito el cambio pendiente"
+    # Entra con la nueva y ya no pide cambio
+    s, b, _h = call("POST", "/login", {"username": "bloqueo1", "password": "Nueva#2099"})
+    assert s == 200 and json.loads(b)["profile"]["mustChangePassword"] is False
+    # Sin cambio pendiente, el endpoint no permite cambiar sin verificacion
+    auth3 = {"authorization": "Bearer " + json.loads(b)["profile"]["session"]}
+    assert call("POST", "/password/change", {"password": "Otra#2099"}, headers=auth3)[0] == 400
     # Una trampa sin sesion (curl) NO bloquea ninguna cuenta
     call("POST", "/alert", dict(ALERTA, honeytoken_id="Acceso_Servidor_ACH"), ip=nueva_ip())
     assert not main.is_blocked("bloqueo1"), "una trampa sin sesion no debe bloquear"
