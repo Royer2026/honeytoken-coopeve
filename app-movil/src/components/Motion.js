@@ -99,7 +99,9 @@ function Flake({ height, x, size, duration, delay, sway, reduced }) {
 }
 
 export function Snowfall({ count = 16, style }) {
-  const reduced = useReducedMotion();
+  // Decoracion navidena: la nieve cae siempre, aunque el sistema tenga
+  // activado "Reducir movimiento" o el ahorro de energia.
+  const reduced = false;
   const [box, setBox] = useState({ w: 0, h: 0 });
   // Parametros aleatorios fijos por copo (no cambian en cada render).
   const flakes = useRef(

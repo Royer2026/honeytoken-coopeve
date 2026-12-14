@@ -1,7 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Platform, StyleSheet, Text, View } from 'react-native';
-import { useReducedMotion } from './Motion';
-
 const NATIVE = Platform.OS !== 'web';
 
 // ---------- Formas decorativas ----------
@@ -68,7 +66,9 @@ function Bulb({ color, index, reduced }) {
 }
 
 export function Lights({ count = 14, style }) {
-  const reduced = useReducedMotion();
+  // Decoracion navidena: los foquitos siempre parpadean, aunque el sistema
+  // tenga activado "Reducir movimiento" o el ahorro de energia.
+  const reduced = false;
   return (
     <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       style={[styles.lights, style]}>
