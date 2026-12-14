@@ -109,8 +109,7 @@ export default function SettingsScreen({ profile, goBack, navigate }) {
           <Text style={styles.para}>
             • <Text style={styles.bold}>Conexión cifrada:</Text> todo lo que envías viaja protegido (HTTPS).{'\n'}
             • <Text style={styles.bold}>Doble verificación:</Text> las transferencias requieren un código enviado a tu correo.{'\n'}
-            • <Text style={styles.bold}>Monitoreo 24/7:</Text> un sistema de detección de intrusos vigila accesos sospechosos y alerta al equipo de seguridad.{'\n'}
-            • <Text style={styles.bold}>Trampas HoneyToken:</Text> dentro de nuestros sistemas hay datos señuelo (claves, accesos y archivos falsos) que ningún cliente usa. Si alguien los toca, sabemos al instante que es un intruso: registramos su IP, ubicación y dispositivo y avisamos al equipo de seguridad por Telegram y correo, antes de que llegue a tu dinero.{'\n'}
+            • <Text style={styles.bold}>Monitoreo 24/7:</Text> vigilamos accesos sospechosos y actividad inusual en tu cuenta de forma permanente.{'\n'}
             • <Text style={styles.bold}>Nunca te pediremos</Text> tu contraseña ni tu código por teléfono o mensaje.
           </Text>
         </View>
