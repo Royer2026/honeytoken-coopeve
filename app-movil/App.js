@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View, StatusBar, Platform, BackHandler } from 'react-native';
 import { colors, touchMin } from './src/theme';
+import { useResponsive } from './src/useResponsive';
 import Touch from './src/components/Touch';
 import Icon from './src/components/Icon';
+import Logo from './src/components/Logo';
 import { SlideIn } from './src/components/Motion';
 import DialogHost from './src/components/Dialog';
 import { notify } from './src/notify';
@@ -50,6 +52,7 @@ const TABS = [
 ];
 
 export default function App() {
+  const rsp = useResponsive();
   const [profile, setProfile] = useState(null);
   const [authScreen, setAuthScreen] = useState('login'); // 'login' | 'register' | 'recover' | 'staff'
   const [authNotice, setAuthNotice] = useState(null); // aviso en el login (p. ej. cuenta suspendida)
@@ -244,14 +247,58 @@ export default function App() {
   const showTabs = isTab(current.name);
   const activeTab = showTabs ? current.name : null;
 
+  // Cada pantalla entra deslizándose (derecha al avanzar, izquierda al volver).
+  const screenBody = (
+    <SlideIn key={`${stack.length}-${current.name}`} direction={dir} style={{ flex: 1 }}>
+      {renderScreen()}
+    </SlideIn>
+  );
+
+  // --- Computadora: barra lateral de navegación a la izquierda y contenido amplio ---
+  if (rsp.isDesktop) {
+    return (
+      <View style={styles.deskRoot}>
+        <StatusBar barStyle="light-content" />
+        <View style={styles.deskSidebar} accessibilityRole="tablist">
+          <View style={styles.deskBrand}><Logo size={38} dark subtitle="Banca en Línea" /></View>
+          <View style={styles.deskNav}>
+            {TABS.map((t) => {
+              const active = activeTab === t.id;
+              return (
+                <Touch
+                  key={t.id}
+                  style={[styles.deskNavItem, active && styles.deskNavItemActive]}
+                  onPress={() => navigate(t.id)}
+                  accessibilityRole="tab"
+                  accessibilityLabel={t.label}
+                  accessibilityState={{ selected: active }}
+                  hitSlop={0}
+                >
+                  <Icon name={t.icon} color={active ? colors.primary : colors.muted} />
+                  <Text style={[styles.deskNavTxt, active && styles.deskNavTxtActive]}>{t.label}</Text>
+                </Touch>
+              );
+            })}
+          </View>
+          <Touch style={styles.deskLogout} onPress={() => logout()} accessibilityLabel="Cerrar sesión" hitSlop={0}>
+            <Icon name="logout" color={colors.muted} size={18} />
+            <Text style={styles.deskLogoutTxt}>Cerrar sesión</Text>
+          </Touch>
+        </View>
+        <View style={styles.deskMain} onStartShouldSetResponderCapture={() => { markActive(); return false; }}>
+          <View style={styles.deskContent}>{screenBody}</View>
+        </View>
+        <DialogHost />
+      </View>
+    );
+  }
+
+  // --- Teléfono y tablet: una sola columna con las pestañas abajo ---
   return (
-    <WebFrame bg={colors.bg}>
+    <WebFrame bg={colors.bg} maxWidth={rsp.isTablet ? 680 : 480}>
       <View style={{ flex: 1 }} onStartShouldSetResponderCapture={() => { markActive(); return false; }}>
       <StatusBar barStyle="light-content" />
-      {/* Cada pantalla entra deslizándose (derecha al avanzar, izquierda al volver) */}
-      <SlideIn key={`${stack.length}-${current.name}`} direction={dir} style={{ flex: 1 }}>
-        {renderScreen()}
-      </SlideIn>
+      {screenBody}
 
       {/* Barra de navegacion inferior (oculta en pantallas superpuestas) */}
       {showTabs && (
@@ -282,15 +329,16 @@ export default function App() {
   );
 }
 
-// En navegador de escritorio la app se muestra en una columna centrada del
-// ancho de un telefono, en lugar de estirarse a toda la pantalla.
-function WebFrame({ bg, children }) {
+// En el navegador, cuando la ventana es más ancha que el contenido, la app se
+// muestra en una columna centrada (no estirada de borde a borde). El ancho
+// máximo lo decide quien la usa según el tamaño de pantalla (teléfono/tablet).
+function WebFrame({ bg, children, maxWidth = 480 }) {
   if (Platform.OS !== 'web') {
     return <View style={{ flex: 1, backgroundColor: bg }}>{children}<DialogHost /></View>;
   }
   return (
     <View style={styles.webOuter}>
-      <View style={[styles.webInner, { backgroundColor: bg }]}>{children}<DialogHost /></View>
+      <View style={[styles.webInner, { backgroundColor: bg, maxWidth }]}>{children}<DialogHost /></View>
     </View>
   );
 }
@@ -308,7 +356,27 @@ const styles = StyleSheet.create({
   tabLabelActive: { color: colors.primary, fontWeight: '700' },
   webOuter: { flex: 1, backgroundColor: '#dfe9e3', alignItems: 'center' },
   webInner: {
-    flex: 1, width: '100%', maxWidth: 480, overflow: 'hidden',
+    flex: 1, width: '100%', overflow: 'hidden',
     shadowColor: '#0f172a', shadowOpacity: 0.12, shadowRadius: 24, shadowOffset: { width: 0, height: 0 },
+  },
+
+  // --- Diseño de computadora: barra lateral + contenido centrado y amplio ---
+  deskRoot: { flex: 1, flexDirection: 'row', backgroundColor: '#dfe9e3' },
+  deskSidebar: {
+    width: 240, backgroundColor: colors.card, paddingVertical: 20, paddingHorizontal: 14,
+    borderRightWidth: 1, borderRightColor: colors.border,
+  },
+  deskBrand: { paddingHorizontal: 8, paddingBottom: 10, marginBottom: 14, borderBottomWidth: 1, borderBottomColor: colors.border, alignItems: 'flex-start' },
+  deskNav: { gap: 4 },
+  deskNavItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 12, borderRadius: 12 },
+  deskNavItemActive: { backgroundColor: colors.softTint },
+  deskNavTxt: { fontSize: 15, color: colors.muted, fontWeight: '600' },
+  deskNavTxtActive: { color: colors.primary, fontWeight: '700' },
+  deskLogout: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 'auto', paddingVertical: 12, paddingHorizontal: 12, borderRadius: 12 },
+  deskLogoutTxt: { fontSize: 14, color: colors.muted, fontWeight: '600' },
+  deskMain: { flex: 1, alignItems: 'center' },
+  deskContent: {
+    flex: 1, width: '100%', maxWidth: 860, backgroundColor: colors.bg, overflow: 'hidden',
+    shadowColor: '#0f172a', shadowOpacity: 0.10, shadowRadius: 24, shadowOffset: { width: 0, height: 0 },
   },
 });

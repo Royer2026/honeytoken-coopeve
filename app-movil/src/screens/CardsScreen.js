@@ -7,10 +7,12 @@ import { Blobs } from '../components/Decor';
 import { notify, toast } from '../notify';
 import { cardEvent, sendOtp, verifyOtp } from '../api';
 import { fullCardNumber, cardCvv } from '../bankData';
+import { useResponsive } from '../useResponsive';
 
 const cardColor = (i) => (i % 2 === 0 ? colors.primaryDark : colors.slate);
 
 export default function CardsScreen({ profile, navigate, onBack, onProfile }) {
+  const rsp = useResponsive();
   // Estado por tarjeta: congelada y numero revelado.
   const [frozen, setFrozen] = useState(() => Object.fromEntries((profile.frozen_cards || []).map((id) => [id, true])));
   const [revealed, setRevealed] = useState({});
@@ -82,13 +84,13 @@ export default function CardsScreen({ profile, navigate, onBack, onProfile }) {
         )}
         <Text style={styles.title}>Mis tarjetas</Text>
       </View>
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 56 }}>
+      <ScrollView contentContainerStyle={rsp.isDesktop ? styles.gridDesk : { padding: 16, paddingBottom: 56 }}>
         {profile.cards.map((c, i) => {
           const isFrozen = frozen[c.id];
           const isRevealed = revealed[c.id];
           const number = isRevealed ? fullCardNumber(c) : '•••• •••• •••• ' + c.number.slice(-4);
           return (
-            <View key={c.id} style={{ marginBottom: 18 }}>
+            <View key={c.id} style={rsp.isDesktop ? styles.cardCol : { marginBottom: 18 }}>
               <View style={[styles.card, { backgroundColor: cardColor(i) }, shadow, isFrozen && { opacity: 0.55 }]}>
                 <Blobs variant="card" />
                 <View style={styles.cardTop}>
@@ -218,4 +220,10 @@ const styles = StyleSheet.create({
   },
   ctrl: { alignItems: 'center', justifyContent: 'center', flex: 1, minHeight: touchMin + 4 },
   ctrlTxt: { fontSize: 12, color: colors.text, marginTop: 4 },
+  // Computadora: tarjetas en rejilla centrada en vez de estiradas a lo ancho.
+  gridDesk: {
+    padding: 24, paddingBottom: 56, maxWidth: 820, width: '100%', alignSelf: 'center',
+    flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 20,
+  },
+  cardCol: { width: '47%', minWidth: 320 },
 });
